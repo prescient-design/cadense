@@ -1,0 +1,271 @@
+dynamics:
+  _target_: cadense.dynamics.ProteinBBTDynamics
+  _partial_: true
+  dynamics_rigid_bb:
+    _target_: cadense.dynamics.RigidDynamics
+    dynamics_t:
+      _target_: cadense.dynamics.GroupedZeroCoMVPDynamics
+      schedule:
+        _target_: cadense.dynamics.CompositeNoiseSchedule
+        schedules:
+        - _target_: cadense.dynamics.VPGeometricNoiseSchedule
+          min_sigma: 0.05
+          max_sigma: 300.0
+          scale: 10.0
+        - _target_: cadense.dynamics.VPGeometricNoiseSchedule
+          min_sigma: 0.05
+          max_sigma: 0.5
+          scale: 10.0
+      scale: 10.0
+      use_prealignment: false
+    dynamics_r:
+      _target_: cadense.dynamics.SO3Dynamics
+      schedule:
+        _target_: cadense.dynamics.CompositeNoiseSchedule
+        schedules:
+        - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+          min_sigma: 0.035
+          max_sigma: 3.14
+        - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+          min_sigma: 0.035
+          max_sigma: 0.05
+  dynamics_rigid_group:
+    _target_: cadense.dynamics.RigidDynamics
+    dynamics_t:
+      _target_: cadense.dynamics.ZeroCoMVPDynamics
+      zero_com_dim: 1
+      schedule:
+        _target_: cadense.dynamics.CompositeNoiseSchedule
+        schedules:
+        - _target_: cadense.dynamics.VPGeometricNoiseSchedule
+          min_sigma: 0.05
+          max_sigma: 300.0
+          scale: 10.0
+      scale: 10.0
+      use_prealignment: false
+    dynamics_r:
+      _target_: cadense.dynamics.SO3Dynamics
+      schedule:
+        _target_: cadense.dynamics.CompositeNoiseSchedule
+        schedules:
+        - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+          min_sigma: 0.035
+          max_sigma: 3.14
+  dynamics_torsions:
+    _target_: cadense.dynamics.TorsionDynamics
+    schedule:
+      _target_: cadense.dynamics.CompositeNoiseSchedule
+      schedules:
+      - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+        min_sigma: 0.035
+        max_sigma: 6.28
+      - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+        min_sigma: 0.035
+        max_sigma: 6.28
+  max_num_groups: null
+input_conditioner:
+  _target_: cadense.model._input_conditioner.InputConditioner
+  _partial_: true
+  num_conditioning_blocks: 6
+  plm_model:
+    _target_: cadense.model._frozen_esm.FrozenESM2
+    _partial_: true
+  compile_conditioning_stack: false
+  conditioning_stack_dtype: bfloat16
+  feature_embedding:
+    _target_: cadense.model._embedding.MultiTrackEmbeddingMixer
+    _partial_: true
+    embedding_1d:
+      _target_: cadense.legacy.CadenseDistEmbedding1D
+      d1_out: 120
+      noise_embedding_dim: 8
+      use_plm_embedding: true
+      plm_embedding_dim: 1280
+      use_desired_at_interface: true
+      plm_num_layers: 0
+    embedding_2d:
+      _target_: cadense.model._embedding.RelativePositionEncoding2D
+      d2_out: 128
+      use_plm_embedding: false
+      plm_embedding_dim: 32
+  conditioning_stack:
+    _target_: cadense.model.MultiTrackSequential.from_mapping
+    _partial_: true
+    d_1d: 120
+    d_2d: 128
+    d_3d: 128
+    dropout: 0.1
+    apply_ckpts: null
+    blocks:
+      d1_to_d2_outer_product_mean:
+        _target_: cadense.model.OuterProductMean
+        _partial_: true
+      d2_to_d2_triangle_self_attention:
+        _target_: cadense.legacy.CadenseDistLocalTriangularSelfAttention
+        _partial_: true
+        d_2d_head_width: 32
+        k: 32
+        S: 128
+        n_seq_neighbors: 16
+        use_geometric_bias: false
+        use_act_checkpoint: true
+      d2_to_d1_attention_pair_bias:
+        _target_: cadense.legacy.CadenseDistAttentionPairBias
+        _partial_: true
+        d_hidden: 24
+        use_act_checkpoint: true
+diffusion_conditioner:
+  _target_: cadense.legacy.CadenseDistDiffusionConditioner
+  _partial_: true
+  d_1d: 120
+  d_2d: 128
+  num_transitions_1d: 2
+  num_transitions_2d: 2
+  channel_multiplier: 4
+  t_emb_dim: 128
+  use_self_conditioning: false
+model:
+  mt_sequential:
+    blocks:
+      '0':
+        _target_: cadense.legacy.CadenseDistENNBlock
+        _partial_: true
+        num_layers: 5
+        global_frames_embedding:
+          _target_: cadense.model.enn.GlobalFramesEmbeddingLmax1
+          _partial_: true
+          basis_size: 128
+          d_logit: 21
+        sc2bb:
+          _target_: cadense.model.enn.Sc2BBLmax1
+          _partial_: true
+          enn_layer:
+            _target_: cadense.model.enn.ENNLayerLmax1
+            _partial_: true
+            radial_embedding:
+              _target_: cadense.nn.RadialSinusoidalEmbedding
+              _partial_: true
+              rmax: 300.0
+              d: 256
+            enn:
+              _target_: cadense.model.enn.EquiformerLmax1
+              _partial_: true
+              n_heads: 4
+              ff_mul: 3
+              init_mixer:
+                _target_: cadense.model.enn.MultiHeadDTP
+                _partial_: true
+              reduction_method: sum
+              nc_middle: 32
+          num_layers: 2
+          k: 16
+        mix_f_bb:
+          _target_: cadense.model.enn.MixSteerableTensorsLmax1
+          _partial_: true
+        com_supernodes_embedding:
+          _target_: cadense.model.enn.ComSupernodesEmbeddingLmax1
+          _partial_: true
+          max_num_groups: 3
+        enn_layer_bb:
+          _target_: cadense.model.enn.ENNLayerLmax1
+          _partial_: true
+          radial_embedding:
+            _target_: cadense.nn.RadialSinusoidalEmbedding
+            _partial_: true
+            rmax: 300.0
+            d: 256
+          enn:
+            _target_: cadense.model.enn.EquiformerLmax1
+            _partial_: true
+            n_heads: 4
+            ff_mul: 3
+            init_mixer:
+              _target_: cadense.model.enn.MultiHeadDTP
+              _partial_: true
+            reduction_method: sum
+            nc_middle: 32
+        enn_layer_com:
+          _target_: cadense.model.enn.ENNLayerLmax1
+          _partial_: true
+          radial_embedding:
+            _target_: cadense.nn.RadialSinusoidalEmbedding
+            _partial_: true
+            rmax: 300.0
+            d: 256
+          enn:
+            _target_: cadense.model.enn.EquiformerLmax1
+            _partial_: true
+            n_heads: 4
+            ff_mul: 3
+            init_mixer:
+              _target_: cadense.model.enn.MultiHeadDTP
+              _partial_: true
+            reduction_method: scatter
+            nc_middle: 32
+        super_graph_generator:
+          _target_: cadense.utils.SuperGraphGenerator
+          _partial_: true
+          graph_type: knn_plus_random
+          S: 128
+          k: 32
+          random_graph_propensity_type: cubic
+          include_seq_neighbors: true
+          n_seq_neighbors: 16
+        use_act_checkpoint: true
+    _target_: cadense.model.MultiTrackSequential.from_mapping
+    _partial_: true
+    d_1d: 120
+    d_2d: 128
+    d_3d: 128
+    dropout: 0.1
+  _target_: cadense.model.MultiTrackModel
+  _partial_: true
+  readout_block:
+    _partial_: true
+    _target_: cadense.legacy.CadenseDistScoreReadoutBlock
+    nc_s: 128
+    nc_v: 128
+    preconditioner:
+      _target_: cadense.model.ScorePreconditioner
+  num_mt_blocks: 1
+loss:
+  _target_: cadense.estimator.ScoreMatchingLossDirect
+  _partial_: true
+  num_mt_blocks: 1
+  loss_weights_dof:
+    group_x: 1.0
+    group_r: 1.0
+    bb_x: 1.0
+    bb_r: 1.0
+    logits: 1.0
+    torsions: 0.5
+  loss_weights_block:
+  - 1.0
+output_transformer:
+  _target_: cadense.estimator.ScoreOutputTransformer
+  _partial_: true
+optim:
+  _target_: torch.optim.Adam
+  _partial_: true
+  lr: 0.00015
+  weight_decay: 0.0
+  betas:
+  - 0.9
+  - 0.999
+_target_: cadense.estimator.Estimator
+dt_self_condition: 0.005
+print_unused_parameters: false
+automatic_optimization: false
+num_diffusion_steps: 1
+trainer_accumulate_grad_batches: 6
+trainer_gradient_clip_val: 1
+sync_after_backwards: false
+enable_nvtx: false
+_convert_: all
+time_sampler:
+  _target_: cadense.estimator.StickTimeSampler
+  _partial_: true
+  t_min: 0.0
+  t_max: 1.0
+  t_transition: 0.25
+lr_warmup_steps: 0

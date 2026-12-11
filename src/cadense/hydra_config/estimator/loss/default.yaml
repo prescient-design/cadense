@@ -1,0 +1,2 @@
+defaults:
+  - score_matching_direct_loss.yaml

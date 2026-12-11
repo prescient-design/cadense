@@ -1,0 +1,28 @@
+defaults:
+  - generate
+  - override estimator: stage3
+  - override logger: none
+  - override callbacks: save_samples
+  - _self_
+
+hydra:
+  job:
+    chdir: false
+
+output_path: cadense-output
+paths:
+  run_path: ${output_path}
+datamodule:
+  root: .
+  structure_dir: .
+  index_path: ???
+  cache: ${output_path}/cache
+  require_test_sequences: true
+  batch_size: 1
+  num_workers: 0
+callbacks:
+  save_samples:
+    root: ${output_path}/structures
+    limit: null
+num_generate_epochs: 1
+zero_out_input_batch: true

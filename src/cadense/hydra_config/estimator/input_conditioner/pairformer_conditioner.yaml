@@ -1,0 +1,50 @@
+_target_: cadense.model._input_conditioner.InputConditioner
+_partial_: true
+
+num_conditioning_blocks: 4
+plm_model: null
+compile_conditioning_stack: false
+conditioning_stack_dtype: float32
+compile_kwargs: null
+
+feature_embedding:
+  _target_: cadense.model._embedding.MultiTrackEmbeddingMixer
+  _partial_: true
+  embedding_1d:
+    _target_: cadense.model._embedding.SimpleEmbedding1D
+    d1_out: 16 # FIXME doesn't make sense to configure this separately from d_1d in model
+    noise_embedding_dim: 8
+    use_plm_embedding: false
+    plm_embedding_dim: 32
+    use_desired_at_interface: false
+  embedding_2d:
+    _target_: cadense.model._embedding.RelativePositionEncoding2D
+    d2_out: 16 # FIXME doesn't make sense to configure this separately from d_2d in model
+    use_plm_embedding: false
+    plm_embedding_dim: 32
+conditioning_stack:
+  _target_: cadense.model.MultiTrackSequential.from_mapping
+  _partial_: true
+  d_1d: 16
+  d_2d: 16
+  d_3d: 16
+  dropout: 0.1
+  apply_ckpts: [false, false, false]
+  blocks:
+    d1_to_d2_outer_product_mean:
+      _target_: cadense.model.OuterProductMean
+      _partial_: True
+    d2_to_d2_triangle_self_attention:
+      _target_: cadense.model.LocalTriangularSelfAttention
+      _partial_: True
+      d_2d_head_width: 8 # must divide d_2d
+      k: 0 # NOTE: no distance information in input conditioner
+      S: 64
+      n_seq_neighbors: 16
+      use_geometric_bias: false
+      use_act_checkpoint: true
+    d2_to_d1_attention_pair_bias:
+      _target_: cadense.model.AttentionPairBias
+      _partial_: True
+      d_hidden: 8 # must divide d_1d
+      use_act_checkpoint: true

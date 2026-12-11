@@ -1,0 +1,3 @@
+per_timestep_loss:
+  _target_: "cadense.callbacks.PerTimestepLoss"
+  bins: 5

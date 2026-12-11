@@ -1,0 +1,5 @@
+_target_: cadense.datasets.OverfittingSplitter
+id: null
+pdb_code: "5vl2"
+structure_file_path: null
+inflation_factor: 256

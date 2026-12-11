@@ -1,0 +1,19 @@
+defaults:
+  - splitter: naive_splitter.yaml
+
+_target_: cadense.datamodules.MolecularDynamicsDataModule
+_convert_: "object"
+root: ${paths.data_path}
+structure_dir: ${.root}/structures
+index_path: ${.root}/index.parquet
+cache: ${.root}/cache
+
+# Dataloader Params
+batch_size: 6 # Batch size for the dataloader
+num_workers: 8 # Number of workers for the dataloader
+pin_memory: false # Pin memory for the dataloader
+
+splitter:
+  _target_: cadense.datasets.NaiveSplitter
+  column: "split"
+  dataset_path: ${..index_path} # pin to dataset_path

@@ -1,0 +1,3 @@
+# Trusted Lightning training checkpoint (local path or managed S3).
+_target_: cadense.estimator.load_trusted_training_checkpoint
+checkpoint_path: ${oc.env:CADENSE_CHECKPOINT_PATH}

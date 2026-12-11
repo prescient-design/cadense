@@ -1,0 +1,19 @@
+name: Cadense
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.8"
+      - run: uv python install 3.12
+      - run: uv sync --locked --no-install-project
+      - run: uv build
+      - run: uv pip install --no-deps dist/*.whl
+      - run: uv run --no-sync pytest -q tests/cadense tests/test_checkpoints.py
+      - run: uv run --no-sync cadense_prepare_sequences --csv examples/pertuzumab.csv --out-parquet inputs.parquet
+      - run: uv run --no-sync cadense_generate --config-name=sequence_only --cfg job datamodule.index_path=inputs.parquet
