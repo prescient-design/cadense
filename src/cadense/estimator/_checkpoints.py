@@ -5,6 +5,7 @@ import os
 import tempfile
 from importlib.resources import files
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 import hydra
@@ -19,6 +20,10 @@ WEIGHT_SHA256 = {
     "stage3": "5cff0504194405ecb1efd06584b15db15b11b252a78969789aa8409eca742dfc",
     "cadense-dist": "5e6642a149bc6578e6eebc9dd5951d0f4663369c110cfaf9ae6899a97a214c74",
 }
+_ZENODO_FILENAMES = {
+    "stage3": "cadense.safetensors",
+    "cadense-dist": "cadense_dist.safetensors",
+}
 
 
 def sha256_file(path: Path) -> str:
@@ -31,6 +36,7 @@ def resolve_checkpoint(model: str, checkpoint_path=None, cache_dir=None) -> Path
     if model not in WEIGHT_SHA256:
         raise ValueError(f"Unknown model {model!r}. Choose one of {', '.join(WEIGHT_SHA256)}.")
     digest = WEIGHT_SHA256[model]
+    legacy_url = None
     if checkpoint_path is None:
         record = os.getenv("CADENSE_ZENODO_RECORD", "")
         if not record.isascii() or not record.isdigit():
@@ -38,7 +44,9 @@ def resolve_checkpoint(model: str, checkpoint_path=None, cache_dir=None) -> Path
                 "Set estimator.checkpoint_path to the downloaded .safetensors file "
                 "or set CADENSE_ZENODO_RECORD to its numeric version record ID."
             )
-        checkpoint_path = f"https://zenodo.org/records/{record}/files/{model}.safetensors"
+        record_files = f"https://zenodo.org/records/{record}/files"
+        checkpoint_path = f"{record_files}/{_ZENODO_FILENAMES[model]}"
+        legacy_url = f"{record_files}/{model}.safetensors"
     source = str(checkpoint_path)
     scheme = urlsplit(source).scheme
     if not scheme:
@@ -57,7 +65,13 @@ def resolve_checkpoint(model: str, checkpoint_path=None, cache_dir=None) -> Path
         return destination
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         staged = Path(tmp) / "download"
-        torch.hub.download_url_to_file(source, str(staged), progress=False)
+        try:
+            torch.hub.download_url_to_file(source, str(staged), progress=False)
+        except HTTPError as exc:
+            if legacy_url is None or exc.code != 404:
+                raise
+            exc.close()
+            torch.hub.download_url_to_file(legacy_url, str(staged), progress=False)
         if sha256_file(staged) != digest:
             raise ValueError(f"SHA-256 mismatch for {model} download")
         staged.replace(destination)

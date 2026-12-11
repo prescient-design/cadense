@@ -1,5 +1,6 @@
 import hashlib
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 import torch
@@ -31,10 +32,50 @@ def downloads(monkeypatch):
 
     def download(url, dst, progress):
         calls.append(url)
+        if url not in bodies:
+            raise HTTPError(url, 404, "Not Found", None, None)
         Path(dst).write_bytes(bodies[url])
 
     monkeypatch.setattr(torch.hub, "download_url_to_file", download)
     return bodies, calls
+
+
+@pytest.mark.parametrize("legacy_only", [False, True], ids=["published-names", "earlier-names"])
+@pytest.mark.parametrize(
+    "model,filename,payload",
+    [("stage3", "cadense.safetensors", b"stage3"), ("cadense-dist", "cadense_dist.safetensors", b"dist")],
+)
+def test_zenodo_record_filenames(tmp_path, monkeypatch, downloads, model, filename, payload, legacy_only):
+    bodies, calls = downloads
+    monkeypatch.setenv("CADENSE_ZENODO_RECORD", "12345")
+    record_files = "https://zenodo.org/records/12345/files"
+    published = f"{record_files}/{filename}"
+    earlier = f"{record_files}/{model}.safetensors"
+    bodies[earlier] = payload
+    if not legacy_only:
+        bodies[published] = payload
+
+    path = resolve_checkpoint(model, cache_dir=tmp_path)
+    assert path.read_bytes() == payload
+    assert resolve_checkpoint(model, cache_dir=tmp_path) == path
+    assert calls == ([published, earlier] if legacy_only else [published])
+
+
+@pytest.mark.parametrize("source,status", [(None, 403), ("https://weights.example/explicit", 404)])
+def test_zenodo_fallback_only_for_missing_record_file(tmp_path, monkeypatch, source, status):
+    monkeypatch.setenv("CADENSE_ZENODO_RECORD", "12345")
+    calls = []
+
+    def unavailable(url, dst, progress):
+        calls.append(url)
+        raise HTTPError(url, status, "Unavailable", None, None)
+
+    monkeypatch.setattr(torch.hub, "download_url_to_file", unavailable)
+    with pytest.raises(HTTPError) as exc:
+        resolve_checkpoint("stage3", source, tmp_path)
+    assert exc.value.code == status
+    assert calls == [source or "https://zenodo.org/records/12345/files/cadense.safetensors"]
+    assert not list(tmp_path.iterdir())
 
 
 def test_distinct_artifacts_with_same_filename_and_cache_repair(tmp_path, downloads):
