@@ -1,2 +1,0 @@
-from ._structure_modeling_problem_transform import StructureModelingProblemTransform
-

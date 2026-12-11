@@ -1,7 +1,0 @@
-scheduler:
-  _target_: torch.optim.lr_scheduler.ReduceLROnPlateau
-  _partial_: true
-  factor: 0.5
-  patience: 10
-  min_lr: 1e-6
-monitor: "val_loss"

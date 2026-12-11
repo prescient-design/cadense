@@ -1,3 +1,0 @@
-alphaflow_precision:
-  _target_: cadense.callbacks._alphaflow_metrics.EvaluateAlphaFlowMetrics
-  MD_TRAJ_DIR: ${datamodule.structure_dir}

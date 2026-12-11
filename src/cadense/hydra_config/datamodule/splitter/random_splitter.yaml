@@ -1,4 +1,0 @@
-_target_: cadense.datasets.RandomSplitter
-train_fraction: 0.8
-val_fraction: 0.1
-test_fraction: 0.1

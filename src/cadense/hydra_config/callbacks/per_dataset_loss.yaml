@@ -1,5 +1,0 @@
-per_dataset_loss:
-  _target_: "cadense.callbacks.PerDatasetLoss"
-  labels:
-    - "sabdab"
-    - "pinder"

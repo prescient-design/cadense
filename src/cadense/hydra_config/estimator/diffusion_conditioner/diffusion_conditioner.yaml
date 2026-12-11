@@ -1,9 +1,0 @@
-_target_: cadense.model.DiffusionConditioner
-_partial_: True
-d_1d: 16
-d_2d: 16
-num_transitions_1d: 2
-num_transitions_2d: 2
-channel_multiplier: 4
-t_emb_dim: 32
-use_self_conditioning: False

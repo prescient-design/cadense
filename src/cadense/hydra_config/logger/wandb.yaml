@@ -1,4 +1,0 @@
-wandb:
-  _target_: lightning.pytorch.loggers.WandbLogger
-  project: cadense_${task_name}
-  entity: null

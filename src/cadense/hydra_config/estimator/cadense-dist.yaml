@@ -1,4 +1,0 @@
-_target_: cadense.estimator.load_release_estimator
-model: cadense-dist
-checkpoint_path: ${oc.env:CADENSE_WEIGHTS,null}
-map_location: cpu

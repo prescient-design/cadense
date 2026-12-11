@@ -1,3 +1,0 @@
-_target_: cadense.model.AttentionPairBias
-_partial_: True
-d_hidden: 8 # must divide d_1d
