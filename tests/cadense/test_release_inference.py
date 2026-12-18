@@ -21,7 +21,7 @@ def test_public_profile_builds_local_sequence_batches(tmp_path, monkeypatch):
     with initialize_config_module(config_module="cadense.hydra_config", version_base=None):
         cfg = compose(config_name="sequence_only", overrides=[f"datamodule.index_path={parquet}"])
     assert not cfg.logger and cfg.zero_out_input_batch
-    assert cfg.estimator.model == "stage3" and cfg.estimator.checkpoint_path is None
+    assert cfg.estimator.model == "cadense" and cfg.estimator.checkpoint_path is None
     assert cfg.sampler._target_ == "cadense.sampling.PredictorCorrectorSampler"
     callbacks = instantiate_dict_cfg(cfg.callbacks)
     assert [type(callback).__name__ for callback in callbacks] == ["SaveSamples"]

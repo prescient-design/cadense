@@ -1,6 +1,6 @@
 defaults:
   - generate
-  - override estimator: stage3
+  - override estimator: cadense
   - override logger: none
   - override callbacks: save_samples
   - _self_
@@ -25,4 +25,6 @@ callbacks:
     root: ${output_path}/structures
     limit: null
 num_generate_epochs: 1
+# An exact per-input count takes priority over whole epochs when supplied.
+num_samples: null
 zero_out_input_batch: true

@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import secrets
 import time
@@ -25,8 +26,19 @@ dotenv.load_dotenv(".env")
 
 OmegaConf.register_new_resolver("format", format_resolver, replace=True)
 
+
 @hydra.main(version_base=None, config_path="../hydra_config", config_name="generate")
 def main(cfg):  # noqa: D103
+    generate(cfg)
+
+
+def generate(cfg) -> pd.DataFrame:
+    """Run one estimator and return the same sample index written to disk."""
+    num_samples = cfg.get("num_samples")
+    if num_samples is not None:
+        if num_samples < 1 or cfg.num_samples_per_batch < 1:
+            raise ValueError("Sample count and batch size must both be positive")
+        cfg.num_generate_epochs = math.ceil(num_samples / cfg.num_samples_per_batch)
     log_cfg = OmegaConf.to_container(cfg, throw_on_missing=True, resolve=True)
 
     log_rank_zero_only = cfg.get("log_rank_zero_only", True)
@@ -136,6 +148,9 @@ def main(cfg):  # noqa: D103
 
     step = 0
     for epoch in range(cfg.num_generate_epochs):
+        copies = cfg.num_samples_per_batch
+        if num_samples is not None:
+            copies = min(copies, num_samples - epoch * cfg.num_samples_per_batch)
         for batch_idx, batch in enumerate(dataloader):
             sample_batch_start_time = time.perf_counter()
             if not cfg.get("zero_out_input_batch", False) and any(a.get("sequence_only") is True for a in batch.annotations):
@@ -143,10 +158,10 @@ def main(cfg):  # noqa: D103
             batch = fabric.to_device(batch)
 
             batch.mp = ModelingProblem.padded_concatenation(
-                [batch.mp] * cfg.num_samples_per_batch,
+                [batch.mp] * copies,
                 batch.mp.L,
             )
-            batch.annotations = batch.annotations * cfg.num_samples_per_batch
+            batch.annotations = batch.annotations * copies
 
             sampler.dynamics.set_modeling_task(batch.mp.task, batch.mp.p, batch.mp.aux)
             sample, sample_meta = sampler.sample(
@@ -225,3 +240,4 @@ def main(cfg):  # noqa: D103
             )
         wandb_logger.experiment.summary["output_path"] = cfg.output_path
         wandb.finish()
+    return df

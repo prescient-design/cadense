@@ -9,16 +9,19 @@ Inputs (combine as needed):
   --sequences NAME:H=EVQ...,L=DIQ...   (repeatable)
   --csv PATH   CSV with a name/id column plus either a `chain_sequences` JSON
                column, or `heavy`/`light` columns (light optional -> VHH).
+  --fasta PATH FASTA with >NAME:H and >NAME:L records, or >NAME for a heavy chain.
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import re
 from pathlib import Path
 
 import pandas as pd
+from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 
 def safe_stem(alias: str) -> str:
@@ -69,52 +72,95 @@ def row_from_chain_sequences(name: str, chain_sequences: dict[str, str]) -> dict
 
 
 def rows_from_csv(path: Path) -> list[dict]:
-    df = pd.read_csv(path)
+    # Preserve identifiers such as 001 and NA, including when every name is numeric.
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
     name_col = "name" if "name" in df.columns else "id"
     if name_col not in df.columns:
         raise ValueError("CSV needs a 'name' or 'id' column")
 
     rows: list[dict] = []
-    for _, r in df.iterrows():
-        if pd.isna(r[name_col]):
+    for row in df.to_dict("records"):
+        name = row[name_col].strip()
+        if not name:
             raise ValueError("Missing input name")
-        name = str(r[name_col])
-        if "chain_sequences" in df.columns and pd.notna(r["chain_sequences"]):
-            cs = r["chain_sequences"]
-            chain_sequences = json.loads(cs) if isinstance(cs, str) else dict(cs)
+        if row.get("chain_sequences", "").strip():
+            chain_sequences = json.loads(row["chain_sequences"])
         else:
-            chain_sequences = {}
-            if "heavy" in df.columns and pd.notna(r.get("heavy")):
-                chain_sequences["H"] = str(r["heavy"]).strip().upper()
-            if "light" in df.columns and pd.notna(r.get("light")):
-                chain_sequences["L"] = str(r["light"]).strip().upper()
-        if not chain_sequences:
-            raise ValueError(f"no sequences for row {name!r}")
+            if not row.get("heavy", "").strip():
+                raise ValueError(f"Missing heavy chain for {name!r}")
+            chain_sequences = {"H": row["heavy"]}
+            if row.get("light", "").strip():
+                chain_sequences["L"] = row["light"]
         rows.append(row_from_chain_sequences(name, chain_sequences))
     return rows
+
+
+def rows_from_fasta(path: Path) -> list[dict]:
+    """Pair explicit H/L records by ID, never by their position in the file."""
+    antibodies: dict[str, dict[str, str]] = {}
+    standalone = set()
+    with path.open(encoding="utf-8-sig") as handle:
+        first = next((line for line in handle if line.strip()), "")
+        if not first.startswith(">"):
+            raise ValueError("FASTA must start with a >NAME header")
+        for title, sequence in SimpleFastaParser(itertools.chain([first], handle)):
+            if not title.strip():
+                raise ValueError("Missing FASTA identifier")
+            identifier = title.split()[0]
+            name, sep, tag = identifier.partition(":")
+            if name in standalone or (not sep and name in antibodies):
+                raise ValueError(f"Duplicate FASTA identifier {name!r}")
+            if sep:
+                tag = tag.upper()
+                if tag not in {"H", "L"}:
+                    raise ValueError(f"Use >NAME:H or >NAME:L for paired FASTA records, got {identifier!r}")
+                chains = antibodies.setdefault(name, {})
+                if tag in chains:
+                    raise ValueError(f"Duplicate FASTA chain {name}:{tag}")
+                chains[tag] = sequence
+            else:
+                standalone.add(name)
+                heavy, paired, light = sequence.partition(":")
+                antibodies[name] = {"H": heavy}
+                if paired:
+                    antibodies[name]["L"] = light
+
+    rows = []
+    for name, chains in antibodies.items():
+        if "H" not in chains:
+            raise ValueError(f"Missing heavy chain for {name!r}")
+        ordered = {key: chains[key] for key in ("H", "L") if key in chains}
+        rows.append(row_from_chain_sequences(name, ordered))
+    return rows
+
+
+def sequence_index(*, csv: Path | None = None, fasta: Path | None = None, sequences=()) -> pd.DataFrame:
+    rows = [row_from_chain_sequences(*parse_sequences_arg(spec)) for spec in sequences]
+    if csv is not None:
+        rows.extend(rows_from_csv(csv))
+    if fasta is not None:
+        rows.extend(rows_from_fasta(fasta))
+    if not rows:
+        raise ValueError("No sequences found. Provide --csv, --fasta or --sequences.")
+    df = pd.DataFrame(rows)
+    duplicates = df.loc[df["id"].duplicated(), "id"]
+    if not duplicates.empty:
+        raise ValueError(f"Duplicate input IDs after filename normalization: {duplicates.tolist()[:5]}")
+    return df
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out-parquet", required=True)
     parser.add_argument("--sequences", action="append", default=[], help="NAME:H=SEQ,L=SEQ (repeatable)")
-    parser.add_argument("--csv", default=None, help="CSV with name/id + chain_sequences|heavy|light")
+    parser.add_argument("--csv", type=Path, help="CSV with name/id + chain_sequences|heavy|light")
+    parser.add_argument("--fasta", type=Path, help="FASTA with >NAME or paired >NAME:H and >NAME:L records")
     args = parser.parse_args()
 
-    rows: list[dict] = []
-    for spec in args.sequences:
-        name, chain_sequences = parse_sequences_arg(spec)
-        rows.append(row_from_chain_sequences(name, chain_sequences))
-    if args.csv:
-        rows.extend(rows_from_csv(Path(args.csv)))
-
-    if not rows:
-        parser.error("provide at least one --sequences entry or --csv")
-
-    df = pd.DataFrame(rows)
-    if df["id"].duplicated().any():
-        dups = df["id"][df["id"].duplicated()].tolist()[:5]
-        raise RuntimeError(f"duplicate ids, e.g. {dups}")
+    try:
+        df = sequence_index(csv=args.csv, fasta=args.fasta, sequences=args.sequences)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
     out = Path(args.out_parquet)
     out.parent.mkdir(parents=True, exist_ok=True)

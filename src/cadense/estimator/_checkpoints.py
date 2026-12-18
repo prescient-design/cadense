@@ -17,15 +17,21 @@ from cadense.model._frozen_esm import ESM_REPOSITORY, ESM_REVISION
 
 # SHA-256 of the safetensors exported from the two paper checkpoints.
 WEIGHT_SHA256 = {
-    "stage3": "5cff0504194405ecb1efd06584b15db15b11b252a78969789aa8409eca742dfc",
+    "cadense": "5cff0504194405ecb1efd06584b15db15b11b252a78969789aa8409eca742dfc",
     "cadense-dist": "5e6642a149bc6578e6eebc9dd5951d0f4663369c110cfaf9ae6899a97a214c74",
 }
 # Pin the Zenodo version that contains these two checkpoints.
 _DEFAULT_ZENODO_RECORD = "25108010"
-_ZENODO_FILENAMES = {
-    "stage3": "cadense.safetensors",
+WEIGHT_FILENAMES = {
+    "cadense": "cadense.safetensors",
     "cadense-dist": "cadense_dist.safetensors",
 }
+# Earlier record versions and user scripts used the training-stage name.
+_LEGACY_CADENSE = "stage3"
+
+
+def _canonical_model(model: str) -> str:
+    return "cadense" if model == _LEGACY_CADENSE else model
 
 
 def sha256_file(path: Path) -> str:
@@ -35,6 +41,7 @@ def sha256_file(path: Path) -> str:
 
 def resolve_checkpoint(model: str, checkpoint_path=None, cache_dir=None) -> Path:
     """Verify a local file or cache a verified HTTPS download by content digest."""
+    model = _canonical_model(model)
     if model not in WEIGHT_SHA256:
         raise ValueError(f"Unknown model {model!r}. Choose one of {', '.join(WEIGHT_SHA256)}.")
     digest = WEIGHT_SHA256[model]
@@ -44,8 +51,9 @@ def resolve_checkpoint(model: str, checkpoint_path=None, cache_dir=None) -> Path
         if not record.isascii() or not record.isdigit():
             raise ValueError("CADENSE_ZENODO_RECORD must be a numeric Zenodo version record ID.")
         record_files = f"https://zenodo.org/records/{record}/files"
-        checkpoint_path = f"{record_files}/{_ZENODO_FILENAMES[model]}"
-        legacy_url = f"{record_files}/{model}.safetensors"
+        checkpoint_path = f"{record_files}/{WEIGHT_FILENAMES[model]}"
+        legacy_name = _LEGACY_CADENSE if model == "cadense" else model
+        legacy_url = f"{record_files}/{legacy_name}.safetensors"
     source = str(checkpoint_path)
     scheme = urlsplit(source).scheme
     if not scheme:
@@ -78,6 +86,7 @@ def resolve_checkpoint(model: str, checkpoint_path=None, cache_dir=None) -> Path
 
 
 def load_release_estimator(model: str, checkpoint_path=None, cache_dir=None, map_location="cpu"):
+    model = _canonical_model(model)
     path = resolve_checkpoint(model, checkpoint_path, cache_dir)
     cfg_text = files("cadense.estimator").joinpath("architectures", f"{model}.yaml").read_text()
     estimator = hydra.utils.instantiate(OmegaConf.create(cfg_text))

@@ -25,9 +25,9 @@ def test_archived_diffusion_and_loss_options():
 
 @pytest.fixture
 def downloads(monkeypatch):
-    bodies = {"https://weights.example/a/best": b"stage3", "https://weights.example/b/best": b"dist"}
+    bodies = {"https://weights.example/a/best": b"cadense", "https://weights.example/b/best": b"dist"}
     calls = []
-    for model, data in zip(("stage3", "cadense-dist"), bodies.values(), strict=True):
+    for model, data in zip(("cadense", "cadense-dist"), bodies.values(), strict=True):
         monkeypatch.setitem(WEIGHT_SHA256, model, hashlib.sha256(data).hexdigest())
 
     def download(url, dst, progress):
@@ -44,7 +44,7 @@ def downloads(monkeypatch):
 @pytest.mark.parametrize("record_override", [None, "12345"], ids=["default-record", "record-override"])
 @pytest.mark.parametrize(
     "model,filename,payload",
-    [("stage3", "cadense.safetensors", b"stage3"), ("cadense-dist", "cadense_dist.safetensors", b"dist")],
+    [("cadense", "cadense.safetensors", b"cadense"), ("cadense-dist", "cadense_dist.safetensors", b"dist")],
 )
 def test_zenodo_record_filenames(
     tmp_path, monkeypatch, downloads, model, filename, payload, legacy_only, record_override
@@ -55,7 +55,8 @@ def test_zenodo_record_filenames(
         monkeypatch.setenv("CADENSE_ZENODO_RECORD", record_override)
     record_files = f"https://zenodo.org/records/{record_override or '25108010'}/files"
     published = f"{record_files}/{filename}"
-    earlier = f"{record_files}/{model}.safetensors"
+    legacy_name = "stage3" if model == "cadense" else model
+    earlier = f"{record_files}/{legacy_name}.safetensors"
     bodies[earlier] = payload
     if not legacy_only:
         bodies[published] = payload
@@ -77,7 +78,7 @@ def test_zenodo_fallback_only_for_missing_record_file(tmp_path, monkeypatch, sou
 
     monkeypatch.setattr(torch.hub, "download_url_to_file", unavailable)
     with pytest.raises(HTTPError) as exc:
-        resolve_checkpoint("stage3", source, tmp_path)
+        resolve_checkpoint("cadense", source, tmp_path)
     assert exc.value.code == status
     assert calls == [source or "https://zenodo.org/records/12345/files/cadense.safetensors"]
     assert not list(tmp_path.iterdir())
@@ -86,15 +87,23 @@ def test_zenodo_fallback_only_for_missing_record_file(tmp_path, monkeypatch, sou
 def test_distinct_artifacts_with_same_filename_and_cache_repair(tmp_path, downloads):
     bodies, calls = downloads
     a, b = bodies
-    stage3 = resolve_checkpoint("stage3", a, tmp_path)
+    cadense = resolve_checkpoint("cadense", a, tmp_path)
     dist = resolve_checkpoint("cadense-dist", b, tmp_path)
-    assert stage3 != dist
-    assert (stage3.read_bytes(), dist.read_bytes()) == (b"stage3", b"dist")
-    assert resolve_checkpoint("stage3", a, tmp_path) == stage3
+    assert cadense != dist
+    assert (cadense.read_bytes(), dist.read_bytes()) == (b"cadense", b"dist")
+    assert resolve_checkpoint("cadense", a, tmp_path) == cadense
     assert calls == [a, b]
-    stage3.write_bytes(b"truncated")
-    assert resolve_checkpoint("stage3", a, tmp_path).read_bytes() == b"stage3"
+    cadense.write_bytes(b"truncated")
+    assert resolve_checkpoint("cadense", a, tmp_path).read_bytes() == b"cadense"
     assert calls == [a, b, a]
+
+
+def test_legacy_name_uses_the_same_verified_cache(tmp_path, downloads):
+    bodies, calls = downloads
+    url = next(iter(bodies))
+    canonical = resolve_checkpoint("cadense", url, tmp_path)
+    assert resolve_checkpoint("stage3", url, tmp_path) == canonical
+    assert calls == [url]
 
 
 def test_invalid_download_or_local_file_cannot_be_used(tmp_path, downloads):
@@ -102,23 +111,23 @@ def test_invalid_download_or_local_file_cannot_be_used(tmp_path, downloads):
     a = next(iter(bodies))
     bodies[a] = b"wrong"
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        resolve_checkpoint("stage3", a, tmp_path)
+        resolve_checkpoint("cadense", a, tmp_path)
     assert not list(tmp_path.iterdir())
     local = tmp_path / "model"
     local.write_bytes(b"dist")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        resolve_checkpoint("stage3", local)
+        resolve_checkpoint("cadense", local)
     assert resolve_checkpoint("cadense-dist", local) == local
 
 
 def test_missing_artifact_and_unsafe_schemes(tmp_path, monkeypatch):
     monkeypatch.setenv("CADENSE_ZENODO_RECORD", "invalid")
     with pytest.raises(ValueError, match="numeric Zenodo version record ID"):
-        resolve_checkpoint("stage3")
+        resolve_checkpoint("cadense")
     with pytest.raises(FileNotFoundError):
-        resolve_checkpoint("stage3", tmp_path / "missing.safetensors")
+        resolve_checkpoint("cadense", tmp_path / "missing.safetensors")
     for url in ("http://example.com/weights", "s3://bucket/model.ckpt"):
         with pytest.raises(ValueError, match="HTTPS"):
-            resolve_checkpoint("stage3", url)
+            resolve_checkpoint("cadense", url)
     with pytest.raises(ValueError, match="Unknown model"):
         resolve_checkpoint("unknown", tmp_path)

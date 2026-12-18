@@ -85,7 +85,7 @@ Repository = "https://github.com/prescient-design/cadense"
 
 [project.scripts]
 cadense_prepare_sequences = "cadense.cmdline.prepare_sequences:main"
-cadense_generate = "cadense.cmdline.generate:main"
+cadense_generate = "cadense.cmdline.inference:main"
 cadense_train = "cadense.cmdline.train:main"
 
 [tool.ruff]
@@ -127,7 +127,7 @@ packages = ["src/cadense"]
 
 [tool.hatch.build.targets.sdist]
 only-include = [
-    "src/cadense", "tests/cadense", "tests/test_checkpoints.py", "examples/pertuzumab.csv",
+    "src/cadense", "tests/cadense", "tests/test_checkpoints.py", "examples/pertuzumab.csv", "examples/pertuzumab.fasta",
     "docs/assets/cadense-overview.gif", "docs/assets/cadense-75-25-tradeoff.png",
     ".github/workflows/ci.yml", ".gitignore", ".python-version", "scripts/release/export_weights.py",
     "README.md", "CITATION.cff", "THIRD_PARTY_NOTICES.md", "pyproject.toml", "uv.lock", "LICENSE",

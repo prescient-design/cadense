@@ -22,5 +22,6 @@ jobs:
           unzip -p dist/*.whl '*.dist-info/METADATA' | grep -Fx 'License-Expression: Apache-2.0'
       - run: uv pip install --no-deps dist/*.whl
       - run: uv run --no-sync pytest -q tests/cadense tests/test_checkpoints.py
-      - run: uv run --no-sync cadense_prepare_sequences --csv examples/pertuzumab.csv --out-parquet inputs.parquet
+      - run: uv run --no-sync cadense_generate --help
+      - run: uv run --no-sync cadense_prepare_sequences --fasta examples/pertuzumab.fasta --out-parquet inputs.parquet
       - run: uv run --no-sync cadense_generate --config-name=sequence_only --cfg job datamodule.index_path=inputs.parquet

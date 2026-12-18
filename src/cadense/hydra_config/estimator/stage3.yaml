@@ -1,4 +1,3 @@
-_target_: cadense.estimator.load_release_estimator
-model: stage3
-checkpoint_path: ${oc.env:CADENSE_WEIGHTS,null}
-map_location: cpu
+# Compatibility for existing Hydra commands. Keep a single model definition.
+defaults:
+  - cadense
