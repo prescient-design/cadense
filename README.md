@@ -40,7 +40,7 @@ uv run --no-sync cadense_generate \
   --output ensemble-fasta --seed 42
 ```
 
-By default, each antibody gets **15 structures from Cadense and 5 from Cadense-dist**. Each model generates complete structures independently. [Why use a 75/25 mix?](#why-7525)
+The default [75/25 mixture](#mixing-cadense-and-cadense-dist) gives you **15 structures from Cadense and 5 from Cadense-dist** per antibody. Each model generates complete structures independently.
 
 The first run downloads the checkpoints from Zenodo, verifies their SHA-256 hashes and caches them. Both models share the [ESM-2 650M model and tokenizer](https://huggingface.co/facebook/esm2_t33_650M_UR50D/tree/08e4846e537177426273712802403f7ba8261b6c) from Hugging Face.
 
@@ -68,7 +68,7 @@ uv run --no-sync cadense_generate \
 | 100 | 75 | 25 |
 | 500 | 375 | 125 |
 
-Use a multiple of four for an exact 75/25 split. Otherwise, Cadense-dist gets the nearest whole number to one quarter of the total, rounding ties up. The split applies before any structural quality filtering.
+Use a multiple of four for an exact 75/25 mixture. Otherwise, Cadense-dist gets the nearest whole number to one quarter of the total, rounding ties up. These proportions apply before structural quality filtering.
 
 - Use `--batch-size 1` if GPU memory is limited. The default is 5 samples per batch.
 - Set `--seed` to repeat a run. The mixed example uses seed 42 for Cadense and 43 for Cadense-dist.
@@ -80,17 +80,17 @@ Choose a new or empty output directory for each run. For the CSV example, open `
 
 The PDBs are in `ensemble/cadense/structures/` and `ensemble/cadense-dist/structures/`. Residue numbering starts at one in each chain. Each model's `run.json` records its seed, checkpoint digest, ESM revision, configuration, device and software version.
 
-## Why 75/25?
+## Mixing Cadense and Cadense-dist
 
-Moving from Cadense alone to 75/25 increased the median correlation with molecular dynamics (MD) flexibility profiles from 0.647 to 0.747. The median minimum H3 backbone RMSD increased by 0.055 Å for the bound state and stayed the same for the unbound state.
+With the 75/25 mixture, the median correlation with molecular dynamics (MD) flexibility profiles rose from 0.647 for Cadense alone to 0.747. The median minimum H3 backbone RMSD increased by 0.055 Å for the bound state and stayed the same for the unbound state.
 
 <p align="center">
-  <img src="docs/assets/cadense-75-25-tradeoff.png" width="640" alt="Five Cadense and Cadense-dist mixtures. The 75/25 mix improves agreement with MD flexibility profiles while keeping bound H3 RMSD close to Cadense alone.">
+  <img src="docs/assets/cadense-75-25-tradeoff.png" width="640" alt="Five Cadense and Cadense-dist mixtures. The 75/25 mixture improves agreement with MD flexibility profiles while keeping bound H3 RMSD close to Cadense alone.">
 </p>
 
 The purple diamond marks **75% Cadense and 25% Cadense-dist**. Points farther left have a closer match to the bound H3 loop (7 systems). Points higher up agree better with MD flexibility profiles (22 systems). Whiskers show the middle 95% of results across resamples.
 
-| Metric | Cadense | 75/25 mix | Cadense-dist |
+| Metric | Cadense | 75/25 mixture | Cadense-dist |
 | --- | ---: | ---: | ---: |
 | Pearson correlation with MD per-residue Cα RMSF (22 systems) | 0.647 | 0.747 | 0.835 |
 | Minimum unbound H3 backbone RMSD in Å (7 systems) | 1.131 | 1.131 | 1.472 |
@@ -98,7 +98,7 @@ The purple diamond marks **75% Cadense and 25% Cadense-dist**. Points farther le
 
 We compared five ratios using 100 resamples from fixed pools of model outputs. Each resample included 500 structures per antibody before quality filtering. We took the median across systems within each resample, then the median across resamples.
 
-We chose 75/25 on these systems. The best ratio for a new antibody may differ. Estimating state populations, kinetics or binding affinities requires separate data and validation.
+We chose the 75/25 mixture based on these systems. The best ratio for a new antibody may differ.
 
 ## Models and weights
 
