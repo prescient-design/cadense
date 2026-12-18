@@ -1,0 +1,5 @@
+defaults:
+  - timing.yaml
+  - lr_monitor.yaml
+  - model_checkpoint.yaml
+  - _self_

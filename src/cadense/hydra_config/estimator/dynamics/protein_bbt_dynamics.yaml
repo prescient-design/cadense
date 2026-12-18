@@ -1,0 +1,69 @@
+defaults:
+ - _self_
+
+_target_: cadense.dynamics.ProteinBBTDynamics
+_partial_: true
+dynamics_rigid_bb:
+  _target_: cadense.dynamics.RigidDynamics
+  dynamics_t:
+    _target_: cadense.dynamics.GroupedZeroCoMVPDynamics
+    schedule:
+      _target_: cadense.dynamics.CompositeNoiseSchedule
+      schedules:
+       - _target_: cadense.dynamics.VPGeometricNoiseSchedule
+         min_sigma: 0.05
+         max_sigma: 300.0
+         scale: 10.0
+       - _target_: cadense.dynamics.VPGeometricNoiseSchedule
+         min_sigma: 0.05
+         max_sigma: 0.50
+         scale: 10.0
+    scale: 10.0
+    use_prealignment: false
+  dynamics_r:
+    _target_: cadense.dynamics.SO3Dynamics
+    schedule:
+      _target_: cadense.dynamics.CompositeNoiseSchedule
+      schedules:
+       - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+         min_sigma: 0.035
+         max_sigma: 3.14
+       - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+         min_sigma: 0.035
+         max_sigma: 0.05
+dynamics_rigid_group:
+  _target_: cadense.dynamics.RigidDynamics
+  dynamics_t:
+    _target_: cadense.dynamics.ZeroCoMVPDynamics
+    zero_com_dim: 1
+    schedule:
+      _target_: cadense.dynamics.CompositeNoiseSchedule
+      schedules:
+       - _target_: cadense.dynamics.VPGeometricNoiseSchedule
+         min_sigma: 0.05
+         max_sigma: 300.0
+         scale: 10.0
+    scale: 10.0
+    use_prealignment: false
+  dynamics_r:
+    _target_: cadense.dynamics.SO3Dynamics
+    schedule:
+      _target_: cadense.dynamics.CompositeNoiseSchedule
+      schedules:
+       - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+         min_sigma: 0.035
+         max_sigma: 3.14
+
+dynamics_torsions:
+  _target_: cadense.dynamics.TorsionDynamics
+  schedule:
+    _target_: cadense.dynamics.CompositeNoiseSchedule
+    schedules:
+      - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+        min_sigma: 0.035
+        max_sigma: 6.28
+      - _target_: cadense.dynamics.VEGeometricNoiseSchedule
+        min_sigma: 0.035
+        max_sigma: 6.28
+
+max_num_groups: null

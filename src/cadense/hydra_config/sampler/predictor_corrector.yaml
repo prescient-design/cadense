@@ -1,0 +1,8 @@
+_target_: cadense.sampling.PredictorCorrectorSampler
+num_predictor_steps: 200
+corrector_step_size: 5e-3
+num_corrector_steps: 0
+zero_com_projection_frequency: 0
+psi: 0.0
+lambda_0: 1.0
+time_warp_exponent: 1 # constant predictor step size

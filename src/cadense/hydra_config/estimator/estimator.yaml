@@ -1,0 +1,19 @@
+defaults:
+  - dynamics: protein_bbt_dynamics
+  - input_conditioner: pairformer_conditioner
+  - diffusion_conditioner: diffusion_conditioner
+  - model: enn_model
+  - loss: score_matching_direct_loss
+  - output_transformer: score_output_transformer
+  - optim: adam
+  - lr_scheduler_config: null
+
+_target_: cadense.estimator.Estimator
+dt_self_condition: 0.005
+print_unused_parameters: false
+automatic_optimization: false
+num_diffusion_steps: 1
+trainer_accumulate_grad_batches: 1
+trainer_gradient_clip_val: 1
+sync_after_backwards: false
+enable_nvtx: false

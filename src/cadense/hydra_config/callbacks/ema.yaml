@@ -1,0 +1,3 @@
+ema:
+  _target_: cadense.callbacks.EMA
+  decay: 0.999

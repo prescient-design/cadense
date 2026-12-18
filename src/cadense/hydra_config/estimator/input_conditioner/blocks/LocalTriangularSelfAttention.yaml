@@ -1,0 +1,7 @@
+_target_: cadense.model.LocalTriangularSelfAttention
+_partial_: True
+d_2d_head_width: 8 # must divide d_2d
+k: 0 # NOTE: no distance information in input conditioner
+S: 64
+n_seq_neighbors: 16
+use_geometric_bias: False

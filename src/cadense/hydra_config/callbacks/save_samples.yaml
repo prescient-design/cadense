@@ -1,0 +1,5 @@
+save_samples:
+  _target_: cadense.callbacks.SaveSamples
+  limit: 1
+  root: "${paths.run_path_s3}/structures"
+  save_full_objects: false
