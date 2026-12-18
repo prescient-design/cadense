@@ -1,5 +1,9 @@
 # Cadense
 
+<p align="center">
+  <img src="docs/assets/cadense-overview.gif" width="500" alt="Cadense animation showing antibody conformations, H3 loop matches to crystal structures, flexibility, biophysical properties and docking results.">
+</p>
+
 Cadense generates ensembles of all-atom antibody structures from a heavy-chain sequence or paired heavy- and light-chain sequences. No template structure is required.
 
 [Preprint](https://doi.org/10.64898/2026.11.06.764889) · [Model weights](https://doi.org/10.5281/zenodo.25108010) · [Example input](examples/pertuzumab.csv)
@@ -85,7 +89,13 @@ Replace `examples/pertuzumab.csv` in the preparation command with your CSV path,
 
 ## Why 75/25?
 
-We compared five ratios using 100 resamples from fixed pools of model outputs. Each resample included 500 structures per antibody before quality filtering. Moving from Cadense alone to 75/25 increased the median correlation with molecular dynamics (MD) flexibility profiles from 0.647 to 0.747. The median minimum H3 backbone RMSD increased by 0.055 Å for the bound state and stayed the same for the unbound state.
+Moving from Cadense alone to 75/25 increased the median correlation with molecular dynamics (MD) flexibility profiles from 0.647 to 0.747. The median minimum H3 backbone RMSD increased by 0.055 Å for the bound state and stayed the same for the unbound state.
+
+<p align="center">
+  <img src="docs/assets/cadense-75-25-tradeoff.png" width="640" alt="Five Cadense and Cadense-dist mixtures. The 75/25 mix improves agreement with MD flexibility profiles while keeping bound H3 RMSD close to Cadense alone.">
+</p>
+
+The purple diamond marks **75% Cadense and 25% Cadense-dist**. Points farther left have a closer match to the bound H3 loop (7 systems). Points higher up agree better with MD flexibility profiles (22 systems). Whiskers show the middle 95% of results across resamples.
 
 | Metric | Cadense | 75/25 mix | Cadense-dist |
 | --- | ---: | ---: | ---: |
@@ -93,7 +103,7 @@ We compared five ratios using 100 resamples from fixed pools of model outputs. E
 | Minimum unbound H3 backbone RMSD in Å (7 systems) | 1.131 | 1.131 | 1.472 |
 | Minimum bound H3 backbone RMSD in Å (7 systems) | 1.174 | 1.229 | 2.117 |
 
-We took the median across systems within each resample, then the median across resamples. Higher correlation means better agreement with MD. Lower RMSD means a closer match to the experimental structure.
+We compared five ratios using 100 resamples from fixed pools of model outputs. Each resample included 500 structures per antibody before quality filtering. We took the median across systems within each resample, then the median across resamples.
 
 We chose 75/25 on these systems. The best ratio for a new antibody may differ. Estimating state populations, kinetics or binding affinities requires separate data and validation.
 
