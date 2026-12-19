@@ -8,6 +8,8 @@ from pathlib import Path
 
 import hydra
 import pandas as pd
+from lightning.pytorch.utilities import rank_zero_only
+from tqdm.auto import tqdm
 
 from cadense.estimator._checkpoints import WEIGHT_FILENAMES
 
@@ -71,7 +73,16 @@ def _run(args: argparse.Namespace, inputs: pd.DataFrame, counts: dict[str, int])
 
     seed = args.seed if args.seed is not None else secrets.randbits(32)
     runs = []
-    with hydra.initialize_config_module(config_module="cadense.hydra_config", version_base=None):
+    with (
+        hydra.initialize_config_module(config_module="cadense.hydra_config", version_base=None),
+        tqdm(
+            total=len(inputs) * args.num_samples,
+            unit="structure",
+            desc="Generating",
+            disable=rank_zero_only.rank != 0,
+            delay=0.1,
+        ) as progress,
+    ):
         for offset, (model, count) in enumerate(counts.items()):
             cfg = hydra.compose(config_name="sequence_only", overrides=[f"estimator={model}"])
             cfg.datamodule.index_path = str(index)
@@ -84,7 +95,7 @@ def _run(args: argparse.Namespace, inputs: pd.DataFrame, counts: dict[str, int])
             if args.weights_dir is not None:
                 cfg.estimator.checkpoint_path = str(args.weights_dir / WEIGHT_FILENAMES[model])
             print(f"Generating {count} structures per antibody with {model} (seed {cfg.seed})", flush=True)
-            samples = generate(cfg)
+            samples = generate(cfg, structure_progress=progress)
             if samples["id"].value_counts().to_dict() != dict.fromkeys(inputs["id"], count):
                 raise RuntimeError(f"Unexpected sample counts for {model}")
             runs.append(samples[["id", "s3_path_generated"]].assign(model=model))

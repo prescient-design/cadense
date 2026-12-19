@@ -3,6 +3,7 @@ import math
 import os
 import secrets
 import time
+from contextlib import nullcontext
 
 import dotenv
 import hydra
@@ -32,7 +33,7 @@ def main(cfg):  # noqa: D103
     generate(cfg)
 
 
-def generate(cfg) -> pd.DataFrame:
+def generate(cfg, *, structure_progress: tqdm | None = None) -> pd.DataFrame:
     """Run one estimator and return the same sample index written to disk."""
     num_samples = cfg.get("num_samples")
     if num_samples is not None:
@@ -115,9 +116,6 @@ def generate(cfg) -> pd.DataFrame:
 
     dataloader = datamodule.test_dataloader()
 
-    if fabric.is_global_zero:
-        dataloader = tqdm(dataloader)
-
     # sampling options
     return_full_trajectory = cfg.get("return_full_trajectory", False)
     trajectory_type = cfg.get("trajectory_type", None)
@@ -146,54 +144,75 @@ def generate(cfg) -> pd.DataFrame:
         with (run_root / manifest).open("x") as handle:
             json.dump(metadata, handle, indent=2)
 
-    step = 0
-    for epoch in range(cfg.num_generate_epochs):
-        copies = cfg.num_samples_per_batch
-        if num_samples is not None:
-            copies = min(copies, num_samples - epoch * cfg.num_samples_per_batch)
-        for batch_idx, batch in enumerate(dataloader):
-            sample_batch_start_time = time.perf_counter()
-            if not cfg.get("zero_out_input_batch", False) and any(a.get("sequence_only") is True for a in batch.annotations):
-                raise ValueError("Sequence-only input requires zero_out_input_batch=true")
-            batch = fabric.to_device(batch)
+    # The file CLI owns one structure counter across models. Standalone Hydra
+    # runs can have variable batch sizes, so count all sampling batches there.
+    if structure_progress is not None:
+        structure_progress.set_description(f"Generating ({cfg.estimator.model})")
+        progress_context = nullcontext(structure_progress)
+    else:
+        progress_context = tqdm(
+            total=len(dataloader) * cfg.num_generate_epochs,
+            desc="Generating",
+            unit="batch",
+            disable=not fabric.is_global_zero,
+        )
 
-            batch.mp = ModelingProblem.padded_concatenation(
-                [batch.mp] * copies,
-                batch.mp.L,
-            )
-            batch.annotations = batch.annotations * copies
+    with progress_context as progress:
+        step = 0
+        for epoch in range(cfg.num_generate_epochs):
+            copies = cfg.num_samples_per_batch
+            if num_samples is not None:
+                copies = min(copies, num_samples - epoch * cfg.num_samples_per_batch)
+            for batch_idx, batch in enumerate(dataloader):
+                sample_batch_start_time = time.perf_counter()
+                if not cfg.get("zero_out_input_batch", False) and any(
+                    a.get("sequence_only") is True for a in batch.annotations
+                ):
+                    raise ValueError("Sequence-only input requires zero_out_input_batch=true")
+                batch = fabric.to_device(batch)
 
-            sampler.dynamics.set_modeling_task(batch.mp.task, batch.mp.p, batch.mp.aux)
-            sample, sample_meta = sampler.sample(
-                batch.mp.p,
-                batch.mp.aux,
-                batch.mp.task,
-                batch.mp.full_sequences_as_strings(),
-                zero_out_input_batch=cfg.get("zero_out_input_batch", False),
-                verbose=verbose,
-                return_full_trajectory=return_full_trajectory,
-                trajectory_type=trajectory_type,
-            )
+                batch.mp = ModelingProblem.padded_concatenation(
+                    [batch.mp] * copies,
+                    batch.mp.L,
+                )
+                batch.annotations = batch.annotations * copies
 
-            repeat = sample.shape[0] // batch.mp.shape[0]
-            batch.mp = torch.cat([batch.mp] * repeat, dim=0)
-            batch.annotations = batch.annotations * repeat
+                sampler.dynamics.set_modeling_task(batch.mp.task, batch.mp.p, batch.mp.aux)
+                sample, sample_meta = sampler.sample(
+                    batch.mp.p,
+                    batch.mp.aux,
+                    batch.mp.task,
+                    batch.mp.full_sequences_as_strings(),
+                    zero_out_input_batch=cfg.get("zero_out_input_batch", False),
+                    verbose=verbose,
+                    return_full_trajectory=return_full_trajectory,
+                    trajectory_type=trajectory_type,
+                )
 
-            sample_batch_elapsed_time = time.perf_counter() - sample_batch_start_time
-            fabric.log("seconds_per_batch", sample_batch_elapsed_time, step=step)
-            fabric.log("seconds_per_sample", sample_batch_elapsed_time / sample.shape[0], step=step)
+                repeat = sample.shape[0] // batch.mp.shape[0]
+                batch.mp = torch.cat([batch.mp] * repeat, dim=0)
+                batch.annotations = batch.annotations * repeat
 
-            fabric.call(
-                "on_after_sample_batch",
-                fabric=fabric,
-                sampler=sampler,
-                sample=sample,
-                sample_meta=sample_meta,
-                batch=batch,
-                batch_idx=batch_idx,
-            )
-            fabric.log("sampler/global_step", step, step=step)
-            step = step + 1
+                sample_batch_elapsed_time = time.perf_counter() - sample_batch_start_time
+                fabric.log("seconds_per_batch", sample_batch_elapsed_time, step=step)
+                fabric.log("seconds_per_sample", sample_batch_elapsed_time / sample.shape[0], step=step)
+
+                fabric.call(
+                    "on_after_sample_batch",
+                    fabric=fabric,
+                    sampler=sampler,
+                    sample=sample,
+                    sample_meta=sample_meta,
+                    batch=batch,
+                    batch_idx=batch_idx,
+                )
+                fabric.log("sampler/global_step", step, step=step)
+                step = step + 1
+                if fabric.is_global_zero:
+                    progress.update(sample.shape[0] if structure_progress is not None else 1)
+
+    if structure_progress is not None:
+        structure_progress.clear()  # Leave room for logging between models.
     fabric.call("on_sample_end", fabric=fabric, pl_module=estimator)
 
     # NOTE each metrics dataframe must have exactly one row per step so that they can be horizontally concatenated
