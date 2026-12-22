@@ -111,10 +111,12 @@ class Acceptance:
                 )
         return accepted
 
-    def shortfalls(self) -> list[str]:
-        return [
-            f"{name} ({model} {self.passed[name, model]}/{target} accepted, {self.attempts[name]} total attempts)"
-            for name in self.antibodies
-            for model, target in self.targets.items()
-            if self.passed[name, model] < target
-        ]
+    def shortfalls(self, *, include_attempts: bool = False) -> list[str]:
+        result = []
+        for name in self.antibodies:
+            details = f", {self.attempts[name]} total attempts" if include_attempts else ""
+            for model, target in self.targets.items():
+                passed = self.passed[name, model]
+                if passed < target:
+                    result.append(f"{name} ({model} {passed}/{target} accepted{details})")
+        return result

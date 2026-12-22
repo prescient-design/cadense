@@ -59,6 +59,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, help="Starting seed for reproducibility (random if omitted)")
     parser.add_argument("--steps", type=_positive, help="Diffusion steps per structure (200)")
     parser.add_argument(
+        "-v",
+        "--verbose",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Show model setup and, with --num-accepted, attempt and rejection counts",
+    )
+    parser.add_argument(
         "--weights-dir", type=Path, help="Directory of local Zenodo files instead of automatic downloads"
     )
     return parser
@@ -98,19 +105,21 @@ def _run(args: argparse.Namespace, inputs: pd.DataFrame, counts: dict[str, int],
             cfg.datamodule.index_path = str(index)
             cfg.output_path = str(output / model)
             cfg.seed = (seed + offset) % 2**32
+            cfg.verbose = args.verbose
             cfg.num_samples = count if acceptance is None else None
             cfg.num_samples_per_batch = min(args.batch_size, count)
             if args.steps is not None:
                 cfg.sampler.num_predictor_steps = args.steps
             if args.weights_dir is not None:
                 cfg.estimator.checkpoint_path = str(args.weights_dir / WEIGHT_FILENAMES[model])
+            if args.verbose:
+                target = f"Targeting {count} passing" if acceptance is not None else f"Generating {count}"
+                print(f"{target} structures per antibody with {model} (seed {cfg.seed})", flush=True)
             if acceptance is None:
-                print(f"Generating {count} structures per antibody with {model} (seed {cfg.seed})", flush=True)
                 samples = generate(cfg, structure_progress=progress)
                 if samples["id"].value_counts().to_dict() != dict.fromkeys(inputs["id"], count):
                     raise RuntimeError(f"Unexpected sample counts for {model}")
             else:
-                print(f"Targeting {count} passing structures per antibody with {model} (seed {cfg.seed})", flush=True)
                 samples = generate(cfg, structure_progress=progress, acceptance=acceptance)
                 samples = samples.loc[samples["accepted"]]
             runs.append(samples[["id", "s3_path_generated"]].assign(model=model))
@@ -120,15 +129,18 @@ def _run(args: argparse.Namespace, inputs: pd.DataFrame, counts: dict[str, int],
     if not ensemble["pdb"].is_unique or not all((output / path).is_file() for path in ensemble["pdb"]):
         raise RuntimeError("Missing or duplicate structure paths in the ensemble")
     if acceptance is not None:
-        print(f"QC accepted {len(ensemble)} of {acceptance.total} attempts. Rejected {acceptance.rejected}.")
-        if shortfalls := acceptance.shortfalls():
+        if args.verbose:
+            print(f"QC accepted {len(ensemble)} of {acceptance.total} attempts. Rejected {acceptance.rejected}.")
+        if shortfalls := acceptance.shortfalls(include_attempts=args.verbose):
             ensemble.to_csv(output / "samples.partial.csv", index=False)
             raise SystemExit(
                 f"Attempt limit reached for {', '.join(shortfalls)}. "
                 f"See {output / 'samples.partial.csv'} and {output / 'attempts.csv'}."
             )
     ensemble.to_csv(output / "samples.csv", index=False)
-    print(f"Wrote {len(ensemble)} structures for {len(inputs)} inputs. Index: {output / 'samples.csv'}")
+    structures = "structure" if len(ensemble) == 1 else "structures"
+    inputs_label = "input" if len(inputs) == 1 else "inputs"
+    print(f"Wrote {len(ensemble)} {structures} for {len(inputs)} {inputs_label}. See {output / 'samples.csv'}")
 
 
 def main() -> None:

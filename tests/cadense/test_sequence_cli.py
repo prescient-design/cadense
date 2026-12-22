@@ -318,7 +318,8 @@ def test_qc_rejects_mixed_paired_and_heavy_only_inputs(tmp_path, monkeypatch, ca
     assert "md_single" in capsys.readouterr().err
 
 
-def test_accepted_quota_per_model_and_input(tmp_path, monkeypatch, identity_sampler):
+@pytest.mark.parametrize("flags,verbose", [([], False), (["--verbose"], True), (["--verbose", "--no-verbose"], False)])
+def test_accepted_quota_per_model_and_input(tmp_path, monkeypatch, identity_sampler, capsys, flags, verbose):
     monkeypatch.delenv("CADENSE_WEIGHTS", raising=False)
     path = tmp_path / "two.fa"
     example = Path("examples/pertuzumab.fasta").read_text()
@@ -354,13 +355,23 @@ def test_accepted_quota_per_model_and_input(tmp_path, monkeypatch, identity_samp
             "8",
             "--seed",
             "42",
+            *flags,
         ],
     )
     inference.main()
     bars.assert_called_once()
     assert bars.call_args.kwargs["total"] == 14
     assert progress.update.call_args_list == [call(n) for n in (2, 3, 3, 2, 2, 1, 1)]
-    assert progress.set_postfix.call_args.kwargs == dict(attempted=16, rejected=2, refresh=False)
+    output = capsys.readouterr().out
+    assert "Wrote 14 structures" in output
+    if verbose:
+        assert progress.set_postfix.call_args.kwargs == dict(attempted=16, rejected=2, refresh=False)
+        assert "QC accepted 14 of 16 attempts. Rejected 2." in output
+        assert "Targeting 5 passing structures" in output
+    else:
+        progress.set_postfix.assert_not_called()
+        assert "attempt" not in output.lower() and "reject" not in output.lower()
+        assert "Targeting" not in output and "instantiating" not in output
     samples = pd.read_csv(root / "samples.csv")
     attempts = pd.read_csv(root / "attempts.csv")
     assert samples.groupby(["id", "model"]).size().to_dict() == {
@@ -379,9 +390,10 @@ def test_accepted_quota_per_model_and_input(tmp_path, monkeypatch, identity_samp
 
 
 @pytest.mark.parametrize(
-    "model,expected_models", [("mixed", ["cadense"] * 4 + ["cadense-dist"]), ("cadense", ["cadense"] * 5)]
+    "model,expected_models,flags",
+    [("mixed", ["cadense"] * 4 + ["cadense-dist"], []), ("cadense", ["cadense"] * 5, ["-v"])],
 )
-def test_attempt_limit_keeps_partial_results(tmp_path, monkeypatch, identity_sampler, model, expected_models):
+def test_attempt_limit_keeps_partial_results(tmp_path, monkeypatch, identity_sampler, model, expected_models, flags):
     monkeypatch.delenv("CADENSE_WEIGHTS", raising=False)
     root = tmp_path / "out"
 
@@ -406,10 +418,13 @@ def test_attempt_limit_keeps_partial_results(tmp_path, monkeypatch, identity_sam
             "4",
             "--max-attempts",
             "5",
+            *flags,
         ],
     )
-    with pytest.raises(SystemExit, match="Attempt limit reached.*md_pertuzumab.*5 total attempts"):
+    with pytest.raises(SystemExit, match="Attempt limit reached.*md_pertuzumab.*accepted") as error:
         inference.main()
+    assert ("5 total attempts" in str(error.value)) == bool(flags)
+    assert "samples.partial.csv" in str(error.value) and "attempts.csv" in str(error.value)
     assert not (root / "samples.csv").exists()
     attempts = pd.read_csv(root / "attempts.csv")
     assert attempts.model.tolist() == expected_models

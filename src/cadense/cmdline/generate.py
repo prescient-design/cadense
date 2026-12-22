@@ -3,6 +3,7 @@ import math
 import os
 import secrets
 import time
+import warnings
 from contextlib import nullcontext
 
 import dotenv
@@ -53,23 +54,29 @@ def generate(cfg, *, structure_progress: tqdm | None = None, acceptance: Accepta
         cfg.num_generate_epochs = math.ceil(num_samples / cfg.num_samples_per_batch)
     log_cfg = OmegaConf.to_container(cfg, throw_on_missing=True, resolve=True)
 
-    log_rank_zero_only = cfg.get("log_rank_zero_only", True)
-    _configure_logger(log_rank_zero_only=log_rank_zero_only)
+    # Only the CSV/FASTA CLI supplies a shared progress bar. Preserve the
+    # existing startup diagnostics for standalone Hydra runs.
+    show_details = structure_progress is None or cfg.get("verbose", False)
+    show_setup = show_details and rank_zero_only.rank == 0
+    _configure_logger(
+        log_rank_zero_only=cfg.get("log_rank_zero_only", True), level="DEBUG" if show_details else "WARNING"
+    )
 
-    if rank_zero_only.rank == 0:
+    if show_setup:
         py_logger.info(f"{OmegaConf.to_yaml(log_cfg)}")
 
-    py_logger.info(f"{os.getcwd()=}")
-    py_logger.info(f"{torch.__config__.parallel_info()}")
-    py_logger.info(f"{os.sched_getaffinity(0)=}")
-    py_logger.info(f"{os.getpid()=}")
+    if show_details:
+        py_logger.info(f"{os.getcwd()=}")
+        py_logger.info(f"{torch.__config__.parallel_info()}")
+        py_logger.info(f"{os.sched_getaffinity(0)=}")
+        py_logger.info(f"{os.getpid()=}")
 
     if matmul_prec := cfg.get("float32_matmul_precision"):
         torch.set_float32_matmul_precision(matmul_prec)
         if rank_zero_only.rank == 0:
             py_logger.info(f"setting float_32_matmul_precision to {matmul_prec}")
 
-    loggers = instantiate_dict_cfg(cfg.get("logger"), verbose=(rank_zero_only.rank == 0))
+    loggers = instantiate_dict_cfg(cfg.get("logger"), verbose=show_setup)
     wandb_logger = None
     for logger in loggers:
         if isinstance(logger, pl.loggers.WandbLogger):
@@ -88,13 +95,22 @@ def generate(cfg, *, structure_progress: tqdm | None = None, acceptance: Accepta
             {"cfg": log_cfg, "version": cadense.__version__, "cwd": os.getcwd(), "seed": seed}
         )
 
-    callbacks = instantiate_dict_cfg(cfg.get("callbacks"), verbose=(rank_zero_only.rank == 0))
+    callbacks = instantiate_dict_cfg(cfg.get("callbacks"), verbose=show_setup)
 
-    fabric = hydra.utils.instantiate(cfg.fabric, callbacks=callbacks, loggers=loggers)
-    fabric.launch()
+    with warnings.catch_warnings():
+        # Lightning's launch hint applies to distributed jobs. It otherwise
+        # interrupts the shared progress bar once per model on Slurm hosts.
+        if not show_details and cfg.fabric.devices == 1 and cfg.fabric.num_nodes == 1:
+            warnings.filterwarnings(
+                "ignore",
+                message=r"The `srun` command is available on your system but is not used\.",
+                module=r"lightning\.fabric\.plugins\.environments\.slurm",
+            )
+        fabric = hydra.utils.instantiate(cfg.fabric, callbacks=callbacks, loggers=loggers)
+        fabric.launch()
 
     # during sampling we want ranks to generate different chains
-    pl.seed_everything(seed + fabric.global_rank)
+    pl.seed_everything(seed + fabric.global_rank, verbose=show_details)
 
     if cfg.load_from_weights:
         if cfg.estimator.get("model") is not None:
@@ -232,12 +248,15 @@ def generate(cfg, *, structure_progress: tqdm | None = None, acceptance: Accepta
                 if len(rows) != copies:
                     raise RuntimeError(f"Expected {copies} saved structures, got {len(rows)}")
                 passed = acceptance.record_batch(cfg.estimator.model, batch.annotations[0]["id"], rows)
-                progress.set_postfix(attempted=acceptance.total, rejected=acceptance.rejected, refresh=not passed)
+                if show_details:
+                    progress.set_postfix(attempted=acceptance.total, rejected=acceptance.rejected, refresh=False)
+                if not passed:
+                    progress.refresh()  # Update elapsed time even when the accepted count is unchanged.
                 progress.update(passed)
             elif fabric.is_global_zero:
                 progress.update(sample.shape[0] if structure_progress is not None else 1)
 
-    if structure_progress is not None:
+    if structure_progress is not None and show_details:
         structure_progress.clear()  # Leave room for logging between models.
     fabric.call("on_sample_end", fabric=fabric, pl_module=estimator)
 

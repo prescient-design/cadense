@@ -76,7 +76,7 @@ Use a multiple of four for an exact 75/25 mixture. Otherwise, Cadense-dist gets 
 
 ### Request an ensemble that passes structural QC
 
-For paired heavy and light chains, use `--num-accepted` in place of `--num-samples`. This example generates **15 passing structures from Cadense and 5 from Cadense-dist**. Each model replaces its own rejected structures. The progress bar counts passing structures and shows total attempts and rejections.
+For paired heavy and light chains, use `--num-accepted` in place of `--num-samples`. This example generates **15 passing structures from Cadense and 5 from Cadense-dist**. Each model replaces its own rejected structures. The progress bar counts only passing structures.
 
 ```sh
 uv run --no-sync cadense_generate \
@@ -86,7 +86,7 @@ uv run --no-sync cadense_generate \
 
 The same option works with paired FASTA records and single-model runs. ANARCI identifies the variable domains and maps CDR-H3 using AHo numbering. Cadense checks heavy–light chain proximity and compactness, inter-residue clashes, CDR-H3 Ramachandran outliers and peptide-bond planarity. For a heavy chain alone, use `--num-samples`.
 
-Open `ensemble-qc/samples.csv` for the passing ensemble. `attempts.csv` lists every draw, its scores and any rejection reasons. Each model keeps rejected PDBs in its `rejected/` directory.
+Open `ensemble-qc/samples.csv` for the passing ensemble. Add `--verbose` (`-v`) to see model setup, total attempts and rejections in the terminal. Omit it or use `--no-verbose` for the default display. Either way, `ensemble-qc/attempts.csv` records every draw, its scores and any rejection reasons locally. Each model keeps rejected PDBs in its `rejected/` directory.
 
 The default limit is five times the requested count per antibody, shared across models. Set `--max-attempts` to change it. If any antibody falls short, the command exits with an error and writes the passing subset to `samples.partial.csv`. The benchmark below used fixed numbers of attempts without replacing rejected structures.
 
