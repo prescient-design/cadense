@@ -18,9 +18,11 @@ from upath import UPath
 
 import cadense
 from cadense import ModelingProblem
+from cadense.callbacks import SaveSamples
 from cadense.hydra import instantiate_dict_cfg
 from cadense.hydra.utils import format_resolver
 
+from ._acceptance import Acceptance
 from ._utils import _configure_logger
 
 dotenv.load_dotenv(".env")
@@ -33,7 +35,16 @@ def main(cfg):  # noqa: D103
     generate(cfg)
 
 
-def generate(cfg, *, structure_progress: tqdm | None = None) -> pd.DataFrame:
+def _fixed_batches(cfg, dataloader):
+    for epoch in range(cfg.num_generate_epochs):
+        copies = cfg.num_samples_per_batch
+        if cfg.get("num_samples") is not None:
+            copies = min(copies, cfg.num_samples - epoch * cfg.num_samples_per_batch)
+        for batch_idx, batch in enumerate(dataloader):
+            yield batch_idx, batch, copies
+
+
+def generate(cfg, *, structure_progress: tqdm | None = None, acceptance: Acceptance | None = None) -> pd.DataFrame:
     """Run one estimator and return the same sample index written to disk."""
     num_samples = cfg.get("num_samples")
     if num_samples is not None:
@@ -115,6 +126,13 @@ def generate(cfg, *, structure_progress: tqdm | None = None) -> pd.DataFrame:
     datamodule.setup("test")
 
     dataloader = datamodule.test_dataloader()
+    if acceptance is None:
+        batches = _fixed_batches(cfg, dataloader)
+    else:
+        if fabric.world_size != 1 or structure_progress is None:
+            raise ValueError("Accepted sampling requires single-device file inference")
+        (writer,) = (callback for callback in callbacks if isinstance(callback, SaveSamples))
+        batches = acceptance.batches(dataloader, cfg.estimator.model, cfg.num_samples_per_batch)
 
     # sampling options
     return_full_trajectory = cfg.get("return_full_trajectory", False)
@@ -141,13 +159,16 @@ def generate(cfg, *, structure_progress: tqdm | None = None) -> pd.DataFrame:
             "weights": release_weights,
             "config": log_cfg,
         }
+        if acceptance is not None:
+            metadata["acceptance"] = acceptance.settings(cfg.estimator.model)
         with (run_root / manifest).open("x") as handle:
             json.dump(metadata, handle, indent=2)
 
     # The file CLI owns one structure counter across models. Standalone Hydra
     # runs can have variable batch sizes, so count all sampling batches there.
     if structure_progress is not None:
-        structure_progress.set_description(f"Generating ({cfg.estimator.model})")
+        label = "Accepted" if acceptance is not None else "Generating"
+        structure_progress.set_description(f"{label} ({cfg.estimator.model})")
         progress_context = nullcontext(structure_progress)
     else:
         progress_context = tqdm(
@@ -159,57 +180,62 @@ def generate(cfg, *, structure_progress: tqdm | None = None) -> pd.DataFrame:
 
     with progress_context as progress:
         step = 0
-        for epoch in range(cfg.num_generate_epochs):
-            copies = cfg.num_samples_per_batch
-            if num_samples is not None:
-                copies = min(copies, num_samples - epoch * cfg.num_samples_per_batch)
-            for batch_idx, batch in enumerate(dataloader):
-                sample_batch_start_time = time.perf_counter()
-                if not cfg.get("zero_out_input_batch", False) and any(
-                    a.get("sequence_only") is True for a in batch.annotations
-                ):
-                    raise ValueError("Sequence-only input requires zero_out_input_batch=true")
-                batch = fabric.to_device(batch)
+        for batch_idx, batch, copies in batches:
+            sample_batch_start_time = time.perf_counter()
+            if not cfg.get("zero_out_input_batch", False) and any(
+                a.get("sequence_only") is True for a in batch.annotations
+            ):
+                raise ValueError("Sequence-only input requires zero_out_input_batch=true")
+            batch = fabric.to_device(batch)
 
-                batch.mp = ModelingProblem.padded_concatenation(
-                    [batch.mp] * copies,
-                    batch.mp.L,
-                )
-                batch.annotations = batch.annotations * copies
+            batch.mp = ModelingProblem.padded_concatenation(
+                [batch.mp] * copies,
+                batch.mp.L,
+            )
+            batch.annotations = batch.annotations * copies
 
-                sampler.dynamics.set_modeling_task(batch.mp.task, batch.mp.p, batch.mp.aux)
-                sample, sample_meta = sampler.sample(
-                    batch.mp.p,
-                    batch.mp.aux,
-                    batch.mp.task,
-                    batch.mp.full_sequences_as_strings(),
-                    zero_out_input_batch=cfg.get("zero_out_input_batch", False),
-                    verbose=verbose,
-                    return_full_trajectory=return_full_trajectory,
-                    trajectory_type=trajectory_type,
-                )
+            sampler.dynamics.set_modeling_task(batch.mp.task, batch.mp.p, batch.mp.aux)
+            sample, sample_meta = sampler.sample(
+                batch.mp.p,
+                batch.mp.aux,
+                batch.mp.task,
+                batch.mp.full_sequences_as_strings(),
+                zero_out_input_batch=cfg.get("zero_out_input_batch", False),
+                verbose=verbose,
+                return_full_trajectory=return_full_trajectory,
+                trajectory_type=trajectory_type,
+            )
 
-                repeat = sample.shape[0] // batch.mp.shape[0]
-                batch.mp = torch.cat([batch.mp] * repeat, dim=0)
-                batch.annotations = batch.annotations * repeat
+            repeat = sample.shape[0] // batch.mp.shape[0]
+            batch.mp = torch.cat([batch.mp] * repeat, dim=0)
+            batch.annotations = batch.annotations * repeat
 
-                sample_batch_elapsed_time = time.perf_counter() - sample_batch_start_time
-                fabric.log("seconds_per_batch", sample_batch_elapsed_time, step=step)
-                fabric.log("seconds_per_sample", sample_batch_elapsed_time / sample.shape[0], step=step)
+            sample_batch_elapsed_time = time.perf_counter() - sample_batch_start_time
+            fabric.log("seconds_per_batch", sample_batch_elapsed_time, step=step)
+            fabric.log("seconds_per_sample", sample_batch_elapsed_time / sample.shape[0], step=step)
 
-                fabric.call(
-                    "on_after_sample_batch",
-                    fabric=fabric,
-                    sampler=sampler,
-                    sample=sample,
-                    sample_meta=sample_meta,
-                    batch=batch,
-                    batch_idx=batch_idx,
-                )
-                fabric.log("sampler/global_step", step, step=step)
-                step = step + 1
-                if fabric.is_global_zero:
-                    progress.update(sample.shape[0] if structure_progress is not None else 1)
+            if acceptance is not None:
+                start = len(writer.rows)
+            fabric.call(
+                "on_after_sample_batch",
+                fabric=fabric,
+                sampler=sampler,
+                sample=sample,
+                sample_meta=sample_meta,
+                batch=batch,
+                batch_idx=batch_idx,
+            )
+            fabric.log("sampler/global_step", step, step=step)
+            step = step + 1
+            if acceptance is not None:
+                rows = writer.rows[start:]
+                if len(rows) != copies:
+                    raise RuntimeError(f"Expected {copies} saved structures, got {len(rows)}")
+                passed = acceptance.record_batch(cfg.estimator.model, batch.annotations[0]["id"], rows)
+                progress.set_postfix(attempted=acceptance.total, rejected=acceptance.rejected, refresh=not passed)
+                progress.update(passed)
+            elif fabric.is_global_zero:
+                progress.update(sample.shape[0] if structure_progress is not None else 1)
 
     if structure_progress is not None:
         structure_progress.clear()  # Leave room for logging between models.

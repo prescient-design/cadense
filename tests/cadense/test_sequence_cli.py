@@ -1,5 +1,6 @@
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
@@ -12,8 +13,9 @@ from hydra.utils import instantiate
 
 from cadense import estimator, sampling
 from cadense.callbacks import SaveSamples
-from cadense.cmdline import generate, inference, prepare_sequences
+from cadense.cmdline import _acceptance, generate, inference, prepare_sequences
 from cadense.cmdline.prepare_sequences import sequence_index
+from cadense.structural_qc import InvalidStructure, Scores
 
 
 def test_example_files_match():
@@ -282,3 +284,136 @@ def test_invalid_invocation_fails_before_generation(tmp_path, monkeypatch, extra
     with pytest.raises(SystemExit) as e:
         inference.main()
     assert e.value.code == 2 and not root.exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--num-accepted", "0"],
+        ["--num-accepted", "4", "--num-samples", "4"],
+        ["--num-accepted", "4", "--max-attempts", "3"],
+        ["--max-attempts", "10"],
+    ],
+)
+def test_invalid_qc_budget_fails_before_generation(tmp_path, monkeypatch, args):
+    root = tmp_path / "out"
+    monkeypatch.setattr(
+        sys, "argv", ["cadense_generate", "--csv", "examples/pertuzumab.csv", "--output", str(root), *args]
+    )
+    with pytest.raises(SystemExit) as error:
+        inference.main()
+    assert error.value.code == 2 and not root.exists()
+
+
+def test_qc_rejects_mixed_paired_and_heavy_only_inputs(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "inputs.fa"
+    path.write_text(Path("examples/pertuzumab.fasta").read_text() + "\n>single\nEVQL\n")
+    root = tmp_path / "out"
+    monkeypatch.setattr(
+        sys, "argv", ["cadense_generate", "--fasta", str(path), "--num-accepted", "4", "--output", str(root)]
+    )
+    with pytest.raises(SystemExit) as error:
+        inference.main()
+    assert error.value.code == 2 and not root.exists()
+    assert "md_single" in capsys.readouterr().err
+
+
+def test_accepted_quota_per_model_and_input(tmp_path, monkeypatch, identity_sampler):
+    monkeypatch.delenv("CADENSE_WEIGHTS", raising=False)
+    path = tmp_path / "two.fa"
+    example = Path("examples/pertuzumab.fasta").read_text()
+    path.write_text("\n".join(example.replace("pertuzumab", name) for name in ("first", "second")))
+    root = tmp_path / "out"
+    bars = MagicMock()
+    progress = bars.return_value.__enter__.return_value
+    monkeypatch.setattr(inference, "tqdm", bars)
+    draws = Counter()
+
+    def score(pdb, antibody):
+        assert pdb.is_file() and antibody.h3 == range(98, 107)
+        key = (pdb.stem.rsplit("_", 1)[0], pdb.parts[-3])
+        draws[key] += 1
+        reject = key in {("md_first", "cadense"), ("md_second", "cadense-dist")} and draws[key] == 1
+        return Scores(9 if reject else 5, 1.7, 230, 226, 1, 9, 0, 224)
+
+    monkeypatch.setattr(_acceptance, "score_structure", score)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "cadense_generate",
+            "--fasta",
+            str(path),
+            "--output",
+            str(root),
+            "--num-accepted",
+            "7",
+            "--batch-size",
+            "3",
+            "--max-attempts",
+            "8",
+            "--seed",
+            "42",
+        ],
+    )
+    inference.main()
+    bars.assert_called_once()
+    assert bars.call_args.kwargs["total"] == 14
+    assert progress.update.call_args_list == [call(n) for n in (2, 3, 3, 2, 2, 1, 1)]
+    assert progress.set_postfix.call_args.kwargs == dict(attempted=16, rejected=2, refresh=False)
+    samples = pd.read_csv(root / "samples.csv")
+    attempts = pd.read_csv(root / "attempts.csv")
+    assert samples.groupby(["id", "model"]).size().to_dict() == {
+        (name, model): n for name in ("md_first", "md_second") for model, n in (("cadense", 5), ("cadense-dist", 2))
+    }
+    assert attempts.groupby("id").attempt.apply(list).tolist() == [list(range(1, 9))] * 2
+    assert attempts.pdb.is_unique and all((root / p).is_file() for p in attempts.pdb)
+    assert attempts.loc[attempts.accepted, "pdb"].tolist() == samples.pdb.tolist()
+    assert attempts.loc[~attempts.accepted, "reasons"].tolist() == ["chain_sep"] * 2
+    assert all("/rejected/" in p for p in attempts.loc[~attempts.accepted, "pdb"])
+    assert len(list(root.glob("*/structures/*.pdb"))) == 14
+    for model in ("cadense", "cadense-dist"):
+        metrics = pd.read_parquet(root / model / "metrics/output_rank0.parquet")
+        assert metrics.accepted.tolist() == attempts[attempts.model == model].accepted.tolist()
+        assert all(Path(p).is_file() for p in metrics.s3_path_generated)
+
+
+@pytest.mark.parametrize(
+    "model,expected_models", [("mixed", ["cadense"] * 4 + ["cadense-dist"]), ("cadense", ["cadense"] * 5)]
+)
+def test_attempt_limit_keeps_partial_results(tmp_path, monkeypatch, identity_sampler, model, expected_models):
+    monkeypatch.delenv("CADENSE_WEIGHTS", raising=False)
+    root = tmp_path / "out"
+
+    def score(pdb, antibody):
+        if pdb.parts[-3] == "cadense":
+            raise InvalidStructure("Incomplete backbone")
+        return Scores(5, 1.7, 230, 226, 1, 9, 0, 224)
+
+    monkeypatch.setattr(_acceptance, "score_structure", score)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "cadense_generate",
+            "--csv",
+            "examples/pertuzumab.csv",
+            "--output",
+            str(root),
+            "--model",
+            model,
+            "--num-accepted",
+            "4",
+            "--max-attempts",
+            "5",
+        ],
+    )
+    with pytest.raises(SystemExit, match="Attempt limit reached.*md_pertuzumab.*5 total attempts"):
+        inference.main()
+    assert not (root / "samples.csv").exists()
+    attempts = pd.read_csv(root / "attempts.csv")
+    assert attempts.model.tolist() == expected_models
+    assert attempts.loc[~attempts.accepted, "reasons"].str.contains("Incomplete backbone").all()
+    partial = pd.read_csv(root / "samples.partial.csv")
+    assert partial.model.tolist() == [m for m in expected_models if m == "cadense-dist"]
+    assert all((root / p).is_file() for p in attempts.pdb)
