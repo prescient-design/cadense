@@ -4,7 +4,7 @@
   <img src="docs/assets/cadense-overview.gif" width="500" alt="Cadense ensembles, H3 loop matches to crystal structures, flexibility, biophysical properties and docking results.">
 </p>
 
-Cadense samples all-atom antibody structures from sequence alone. You can generate an ensemble for a heavy-chain variable domain or a heavy–light pair without a template.
+Cadense is a diffusion model for generating all-atom conformational ensembles of antibodies from sequence.
 
 [Preprint](https://doi.org/10.64898/2026.11.06.764889) · [Model weights](https://doi.org/10.5281/zenodo.25108010) · [Example CSV](examples/pertuzumab.csv) · [Example FASTA](examples/pertuzumab.fasta)
 
@@ -22,7 +22,7 @@ uv sync --locked --no-dev
 
 ## Generate an ensemble
 
-The default run gives you 20 structures of [pertuzumab](https://www.rcsb.org/structure/1S78) in a [75/25 mixture](#mixing-cadense-and-cadense-dist) of Cadense and Cadense-dist.
+By default, Cadense samples until 20 structures per antibody pass structural quality control (QC). This [pertuzumab](https://www.rcsb.org/structure/1S78) example uses the [75/25 mixture](#mixing-cadense-and-cadense-dist) of Cadense and Cadense-dist.
 
 ```sh
 uv run --no-sync cadense_generate \
@@ -34,18 +34,18 @@ The first run downloads and verifies the weights from Zenodo and fetches [ESM-2 
 
 Open `ensemble/samples.csv` for the antibody ID, model and relative path to each PDB. Use a new or empty output directory for each run.
 
-For 100 structures per antibody from Cadense alone, add `--model cadense --num-samples 100`. For Cadense-dist, use `--model cadense-dist`. If you run out of GPU memory, try `--batch-size 1` (default 5).
+For 100 passing structures per antibody from Cadense alone, add `--model cadense --num-accepted 100`. For Cadense-dist, use `--model cadense-dist`. If you run out of GPU memory, try `--batch-size 1` (default 5).
 
 ### Use your own sequences
 
-Give each antibody a unique name and use standard one-letter amino acid codes.
+Give each antibody a unique name and supply its heavy- and light-chain variable domains in standard one-letter amino acid codes.
 
-- In a [CSV file](examples/pertuzumab.csv) (`--csv`), use one row per antibody with columns `name,heavy,light`. Leave `light` blank for a heavy chain alone.
-- In a [FASTA file](examples/pertuzumab.fasta) (`--fasta`), use matching headers like `>pertuzumab:H` and `>pertuzumab:L` in either order. For a heavy chain alone, use `>name`.
+- In a [CSV file](examples/pertuzumab.csv) (`--csv`), use one row per antibody with columns `name,heavy,light`.
+- In a [FASTA file](examples/pertuzumab.fasta) (`--fasta`), use matching headers like `>pertuzumab:H` and `>pertuzumab:L` in either order.
 
-### Count structures after QC
+### Structural quality control
 
-`--num-samples` counts every structure. For paired antibodies, switch to `--num-accepted` to count only structures that pass structural quality control (QC). Both options work with CSV and FASTA.
+Use `--num-accepted` to set the target per antibody. This FASTA example requests the same 20 passing structures as the CSV example above.
 
 ```sh
 uv run --no-sync cadense_generate \
@@ -59,6 +59,8 @@ We needed **21 attempts for 20 passing structures** in this example. The chains 
 The progress bar counts passing structures. Add `--verbose` (`-v`) for attempt and rejection counts, or `--no-verbose` to hide them. In `ensemble-qc/`, see `samples.csv` for the ensemble and `attempts.csv` for scores and rejection reasons.
 
 Both models share a limit of five times the requested count per antibody (100 attempts here). Override it with `--max-attempts`. If any antibody falls short, the command exits with an error and saves the passing subset in `samples.partial.csv`.
+
+For a fixed number of unfiltered structures per antibody, use `--num-samples N`. This skips QC for the entire input file.
 
 <details>
 <summary>What does QC check?</summary>
@@ -103,6 +105,8 @@ We tested five ratios. For each, we drew 100 resamples of 500 structures per ant
 - For a quick installation check, use `--model cadense --num-samples 1 --steps 1`. Keep 200 steps for inference.
 - For custom CSV chain IDs, supply `chain_sequences` as a JSON object keyed by single-character PDB chain IDs. FASTA also accepts `heavy:light` under a single `>name` header. Only the first word of a header counts.
 - Each model writes PDBs to `structures/` and keeps QC failures in `rejected/`. Residue numbering starts at 1 per chain. See `run.json` for the seed, weight checksum, ESM revision, settings, device and software version.
+
+**Single heavy chains.** The model was primarily trained with full Fvs, so performance on single chains is not guaranteed. The QC filters require both chains. To try a heavy chain alone, use `--num-samples N` and leave `light` blank in CSV or use a single `>name` record in FASTA.
 
 </details>
 

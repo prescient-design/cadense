@@ -93,7 +93,7 @@ def test_exact_sample_budget(total, counts):
 
 
 @pytest.mark.parametrize("filetype", ["csv", "fasta"])
-def test_file_cli_builds_and_pools_the_requested_ensemble(tmp_path, monkeypatch, filetype):
+def test_num_samples_skips_qc_and_pools_the_requested_ensemble(tmp_path, monkeypatch, filetype):
     monkeypatch.delenv("CADENSE_WEIGHTS", raising=False)
     path = tmp_path / f"inputs.{filetype}"
     path.write_text(
@@ -123,10 +123,13 @@ def test_file_cli_builds_and_pools_the_requested_ensemble(tmp_path, monkeypatch,
 
     monkeypatch.setattr(inference, "generate", generate)
     monkeypatch.setattr(
-        sys, "argv", ["cadense_generate", f"--{filetype}", str(path), "--output", str(root), "--seed", "42"]
+        sys,
+        "argv",
+        ["cadense_generate", f"--{filetype}", str(path), "--output", str(root), "--num-samples", "20", "--seed", "42"],
     )
     inference.main()
     assert calls == [("cadense", 15, 42, 200), ("cadense-dist", 5, 43, 200)]
+    assert not (root / "attempts.csv").exists()
     rows = pd.read_csv(root / "samples.csv")
     assert rows.groupby(["id", "model"]).size().to_dict() == {
         (name, model): count for name in ["md_fab", "md_vhh"] for model, count in [("cadense", 15), ("cadense-dist", 5)]
@@ -223,7 +226,7 @@ def test_failed_save_does_not_advance_progress(tmp_path, monkeypatch, identity_s
     monkeypatch.setattr(
         sys,
         "argv",
-        ["cadense_generate", "--fasta", str(path), "--output", str(root), "--model", "cadense"],
+        ["cadense_generate", "--fasta", str(path), "--output", str(root), "--model", "cadense", "--num-samples", "10"],
     )
     save = SaveSamples.on_after_sample_batch
 
@@ -291,8 +294,10 @@ def test_invalid_invocation_fails_before_generation(tmp_path, monkeypatch, extra
     [
         ["--num-accepted", "0"],
         ["--num-accepted", "4", "--num-samples", "4"],
+        ["--num-samples", "20", "--num-accepted", "20"],
+        ["--num-samples", "20", "--max-attempts", "100"],
         ["--num-accepted", "4", "--max-attempts", "3"],
-        ["--max-attempts", "10"],
+        ["--max-attempts", "19"],
     ],
 )
 def test_invalid_qc_budget_fails_before_generation(tmp_path, monkeypatch, args):
@@ -305,17 +310,42 @@ def test_invalid_qc_budget_fails_before_generation(tmp_path, monkeypatch, args):
     assert error.value.code == 2 and not root.exists()
 
 
-def test_qc_rejects_mixed_paired_and_heavy_only_inputs(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("flags", [[], ["--num-accepted", "4"]])
+def test_qc_rejects_mixed_paired_and_heavy_only_inputs(tmp_path, monkeypatch, capsys, flags):
+    monkeypatch.delenv("CADENSE_WEIGHTS", raising=False)
     path = tmp_path / "inputs.fa"
     path.write_text(Path("examples/pertuzumab.fasta").read_text() + "\n>single\nEVQL\n")
     root = tmp_path / "out"
-    monkeypatch.setattr(
-        sys, "argv", ["cadense_generate", "--fasta", str(path), "--num-accepted", "4", "--output", str(root)]
-    )
+    monkeypatch.setattr(sys, "argv", ["cadense_generate", "--fasta", str(path), "--output", str(root), *flags])
     with pytest.raises(SystemExit) as error:
         inference.main()
     assert error.value.code == 2 and not root.exists()
-    assert "md_single" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "md_single" in message and "--num-samples" in message
+
+
+@pytest.mark.parametrize("filetype,flags", [("csv", []), ("fasta", ["--max-attempts", "21"])])
+def test_default_replaces_rejections_to_reach_20_accepted(tmp_path, monkeypatch, identity_sampler, filetype, flags):
+    monkeypatch.delenv("CADENSE_WEIGHTS", raising=False)
+    root = tmp_path / "out"
+    path = f"examples/pertuzumab.{filetype}"
+    monkeypatch.setattr(sys, "argv", ["cadense_generate", f"--{filetype}", path, "--output", str(root), *flags])
+    draws = Counter()
+
+    def score(pdb, antibody):
+        model = pdb.parts[-3]
+        draws[model] += 1
+        reject = model == "cadense" and draws[model] == 1
+        return Scores(9 if reject else 5, 1.7, 230, 226, 1, 9, 0, 224)
+
+    monkeypatch.setattr(_acceptance, "score_structure", score)
+    inference.main()
+    assert draws == {"cadense": 16, "cadense-dist": 5}
+    samples = pd.read_csv(root / "samples.csv")
+    attempts = pd.read_csv(root / "attempts.csv")
+    assert samples.model.value_counts().to_dict() == {"cadense": 15, "cadense-dist": 5}
+    assert attempts.loc[attempts.accepted, "pdb"].tolist() == samples.pdb.tolist()
+    assert attempts.loc[~attempts.accepted, "reasons"].tolist() == ["chain_sep"]
 
 
 @pytest.mark.parametrize("flags,verbose", [([], False), (["--verbose"], True), (["--verbose", "--no-verbose"], False)])

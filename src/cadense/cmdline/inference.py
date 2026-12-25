@@ -20,6 +20,8 @@ from .generate import generate
 from .generate import main as hydra_main
 from .prepare_sequences import sequence_index
 
+_DEFAULT_NUM_ACCEPTED = 20
+
 
 def _positive(value: str) -> int:
     number = int(value)
@@ -36,8 +38,8 @@ def _parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--csv", type=Path, help="CSV with name,heavy,light columns (light optional)")
-    source.add_argument("--fasta", type=Path, help="FASTA with >NAME or paired >NAME:H and >NAME:L records")
+    source.add_argument("--csv", type=Path, help="CSV with name,heavy,light columns")
+    source.add_argument("--fasta", type=Path, help="FASTA with matching >NAME:H and >NAME:L records")
     parser.add_argument(
         "--output", type=Path, default=Path("cadense-output"), help="Fresh output directory (cadense-output)"
     )
@@ -49,9 +51,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     size = parser.add_mutually_exclusive_group()
     size.add_argument(
-        "--num-samples", type=_positive, default=20, help="Structures per antibody without QC (default 20)"
+        "--num-accepted",
+        type=_positive,
+        help=f"Structures per antibody that pass structural QC (default {_DEFAULT_NUM_ACCEPTED})",
     )
-    size.add_argument("--num-accepted", type=_positive, help="Target passing structures per paired antibody after QC")
+    size.add_argument("--num-samples", type=_positive, help="Skip QC and generate this many structures per antibody")
     parser.add_argument(
         "--max-attempts", type=_positive, help="Total draws per antibody across models (default 5 times --num-accepted)"
     )
@@ -63,7 +67,7 @@ def _parser() -> argparse.ArgumentParser:
         "--verbose",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Show model setup and, with --num-accepted, attempt and rejection counts",
+        help="Show model setup and QC attempt and rejection counts",
     )
     parser.add_argument(
         "--weights-dir", type=Path, help="Directory of local Zenodo files instead of automatic downloads"
@@ -156,13 +160,15 @@ def main() -> None:
 
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.num_accepted is None and args.num_samples is None:
+        args.num_accepted = _DEFAULT_NUM_ACCEPTED
     if args.seed is not None and not 0 <= args.seed < 2**32:
         parser.error("--seed must be between 0 and 4294967295")
     if args.max_attempts is not None:
-        if args.num_accepted is None:
-            parser.error("--max-attempts requires --num-accepted")
+        if args.num_samples is not None:
+            parser.error("--max-attempts cannot be used with --num-samples")
         if args.max_attempts < args.num_accepted:
-            parser.error("--max-attempts must be at least --num-accepted")
+            parser.error(f"--max-attempts must be at least {args.num_accepted} to reach the requested QC target")
     counts = _allocation(args.model, args.num_accepted or args.num_samples)
     if args.weights_dir is not None:
         for model in counts:

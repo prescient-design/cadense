@@ -32,7 +32,10 @@ def number_antibodies(pairs: dict[str, dict[str, str]]) -> dict[str, Antibody]:
 
     for name, chains in pairs.items():
         if len(chains) != 2:
-            raise ValueError(f"--num-accepted requires a paired heavy and light chain for {name}")
+            raise ValueError(
+                f"Structural QC requires a heavy and a light chain for {name}. "
+                "Provide both chains or use --num-samples N to skip QC."
+            )
 
     sequences = list(dict.fromkeys(seq for chains in pairs.values() for seq in chains.values()))
     # Use unique, predictable query names independent of user IDs and PDB chain labels.
