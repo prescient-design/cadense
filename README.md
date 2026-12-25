@@ -69,7 +69,7 @@ We use ANARCI with AHo numbering to locate CDR-H3. The [filters](src/cadense/str
 
 ## Mixing Cadense and Cadense-dist
 
-In our benchmarks, Cadense gave us closer matches to the H3 loops in crystal structures. Cadense-dist better reproduced the per-residue flexibility profiles from molecular dynamics (MD) simulations.
+Across seven systems, Cadense gave us closer matches to the H3 loops in crystal structures. In a separate comparison across 22 systems, Cadense-dist better reproduced the flexibility profiles from molecular dynamics (MD) simulations.
 
 Taking one structure in four from Cadense-dist raised the median correlation with MD from 0.647 to 0.747 compared with Cadense alone. The median minimum H3 backbone RMSD increased by 0.055 Å for the bound state and stayed the same for the unbound state.
 
@@ -77,18 +77,20 @@ Taking one structure in four from Cadense-dist raised the median correlation wit
   <img src="docs/assets/cadense-75-25-tradeoff.png" width="640" alt="The purple diamond marks the 75/25 mixture. Left is closer to the bound H3 loop and up is better agreement with MD flexibility.">
 </p>
 
-| Median across systems | Cadense | 75/25 mixture | Cadense-dist |
+| Ensemble | MD *r* | Unbound H3 (Å) | Bound H3 (Å) |
 | --- | ---: | ---: | ---: |
-| Pearson correlation with MD per-residue Cα RMSF (22 systems) | 0.647 | 0.747 | 0.835 |
-| Minimum unbound H3 backbone RMSD in Å (7 systems) | 1.131 | 1.131 | 1.472 |
-| Minimum bound H3 backbone RMSD in Å (7 systems) | 1.174 | 1.229 | 2.117 |
+| Cadense | 0.647 | 1.131 | 1.174 |
+| 75/25 | 0.747 | 1.131 | 1.229 |
+| Cadense-dist | 0.835 | 1.472 | 2.117 |
 
-We used these systems to choose the **75/25 mixture** (purple diamond). Other antibodies may favor a different ratio.
+We used these benchmarks to choose the **75/25 mixture** (purple diamond). The best ratio for a new antibody may differ.
 
 <details>
 <summary>How we compared the mixtures</summary>
 
-For each of five ratios, we drew 100 resamples from fixed pools of model outputs. Each resample contained 500 structures per antibody before QC. We discarded failures without replacement and took the median across systems, then across resamples. Whiskers span the middle 95% of resamples.
+MD *r* is the Pearson correlation between predicted and simulated per-residue Cα RMSF profiles. For H3, we measured the minimum backbone RMSD to each unbound and bound reference.
+
+We tested five ratios. For each, we drew 100 resamples of 500 structures per antibody from fixed pools, then applied QC without replacing failures. The table reports medians across systems, then across resamples. Whiskers span the middle 95% of resamples.
 
 </details>
 
