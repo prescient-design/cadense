@@ -24,6 +24,8 @@ dependencies = [
     "optree>=0.16.0",
     
     # Bio/Chemistry
+    "anarci==2026.2.13.2",
+    "hmmer==3.4.0.2",
     "biopython>=1.85",
     "biotite",
     "mdtraj>=1.11.0",

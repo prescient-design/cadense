@@ -3,6 +3,8 @@ import math
 import os
 import secrets
 import time
+import warnings
+from contextlib import nullcontext
 
 import dotenv
 import hydra
@@ -17,9 +19,11 @@ from upath import UPath
 
 import cadense
 from cadense import ModelingProblem
+from cadense.callbacks import SaveSamples
 from cadense.hydra import instantiate_dict_cfg
 from cadense.hydra.utils import format_resolver
 
+from ._acceptance import Acceptance
 from ._utils import _configure_logger
 
 dotenv.load_dotenv(".env")
@@ -32,7 +36,16 @@ def main(cfg):  # noqa: D103
     generate(cfg)
 
 
-def generate(cfg) -> pd.DataFrame:
+def _fixed_batches(cfg, dataloader):
+    for epoch in range(cfg.num_generate_epochs):
+        copies = cfg.num_samples_per_batch
+        if cfg.get("num_samples") is not None:
+            copies = min(copies, cfg.num_samples - epoch * cfg.num_samples_per_batch)
+        for batch_idx, batch in enumerate(dataloader):
+            yield batch_idx, batch, copies
+
+
+def generate(cfg, *, structure_progress: tqdm | None = None, acceptance: Acceptance | None = None) -> pd.DataFrame:
     """Run one estimator and return the same sample index written to disk."""
     num_samples = cfg.get("num_samples")
     if num_samples is not None:
@@ -41,23 +54,29 @@ def generate(cfg) -> pd.DataFrame:
         cfg.num_generate_epochs = math.ceil(num_samples / cfg.num_samples_per_batch)
     log_cfg = OmegaConf.to_container(cfg, throw_on_missing=True, resolve=True)
 
-    log_rank_zero_only = cfg.get("log_rank_zero_only", True)
-    _configure_logger(log_rank_zero_only=log_rank_zero_only)
+    # Only the CSV/FASTA CLI supplies a shared progress bar. Preserve the
+    # existing startup diagnostics for standalone Hydra runs.
+    show_details = structure_progress is None or cfg.get("verbose", False)
+    show_setup = show_details and rank_zero_only.rank == 0
+    _configure_logger(
+        log_rank_zero_only=cfg.get("log_rank_zero_only", True), level="DEBUG" if show_details else "WARNING"
+    )
 
-    if rank_zero_only.rank == 0:
+    if show_setup:
         py_logger.info(f"{OmegaConf.to_yaml(log_cfg)}")
 
-    py_logger.info(f"{os.getcwd()=}")
-    py_logger.info(f"{torch.__config__.parallel_info()}")
-    py_logger.info(f"{os.sched_getaffinity(0)=}")
-    py_logger.info(f"{os.getpid()=}")
+    if show_details:
+        py_logger.info(f"{os.getcwd()=}")
+        py_logger.info(f"{torch.__config__.parallel_info()}")
+        py_logger.info(f"{os.sched_getaffinity(0)=}")
+        py_logger.info(f"{os.getpid()=}")
 
     if matmul_prec := cfg.get("float32_matmul_precision"):
         torch.set_float32_matmul_precision(matmul_prec)
         if rank_zero_only.rank == 0:
             py_logger.info(f"setting float_32_matmul_precision to {matmul_prec}")
 
-    loggers = instantiate_dict_cfg(cfg.get("logger"), verbose=(rank_zero_only.rank == 0))
+    loggers = instantiate_dict_cfg(cfg.get("logger"), verbose=show_setup)
     wandb_logger = None
     for logger in loggers:
         if isinstance(logger, pl.loggers.WandbLogger):
@@ -76,13 +95,22 @@ def generate(cfg) -> pd.DataFrame:
             {"cfg": log_cfg, "version": cadense.__version__, "cwd": os.getcwd(), "seed": seed}
         )
 
-    callbacks = instantiate_dict_cfg(cfg.get("callbacks"), verbose=(rank_zero_only.rank == 0))
+    callbacks = instantiate_dict_cfg(cfg.get("callbacks"), verbose=show_setup)
 
-    fabric = hydra.utils.instantiate(cfg.fabric, callbacks=callbacks, loggers=loggers)
-    fabric.launch()
+    with warnings.catch_warnings():
+        # Lightning's launch hint applies to distributed jobs. It otherwise
+        # interrupts the shared progress bar once per model on Slurm hosts.
+        if not show_details and cfg.fabric.devices == 1 and cfg.fabric.num_nodes == 1:
+            warnings.filterwarnings(
+                "ignore",
+                message=r"The `srun` command is available on your system but is not used\.",
+                module=r"lightning\.fabric\.plugins\.environments\.slurm",
+            )
+        fabric = hydra.utils.instantiate(cfg.fabric, callbacks=callbacks, loggers=loggers)
+        fabric.launch()
 
     # during sampling we want ranks to generate different chains
-    pl.seed_everything(seed + fabric.global_rank)
+    pl.seed_everything(seed + fabric.global_rank, verbose=show_details)
 
     if cfg.load_from_weights:
         if cfg.estimator.get("model") is not None:
@@ -114,9 +142,13 @@ def generate(cfg) -> pd.DataFrame:
     datamodule.setup("test")
 
     dataloader = datamodule.test_dataloader()
-
-    if fabric.is_global_zero:
-        dataloader = tqdm(dataloader)
+    if acceptance is None:
+        batches = _fixed_batches(cfg, dataloader)
+    else:
+        if fabric.world_size != 1 or structure_progress is None:
+            raise ValueError("Accepted sampling requires single-device file inference")
+        (writer,) = (callback for callback in callbacks if isinstance(callback, SaveSamples))
+        batches = acceptance.batches(dataloader, cfg.estimator.model, cfg.num_samples_per_batch)
 
     # sampling options
     return_full_trajectory = cfg.get("return_full_trajectory", False)
@@ -143,17 +175,32 @@ def generate(cfg) -> pd.DataFrame:
             "weights": release_weights,
             "config": log_cfg,
         }
+        if acceptance is not None:
+            metadata["acceptance"] = acceptance.settings(cfg.estimator.model)
         with (run_root / manifest).open("x") as handle:
             json.dump(metadata, handle, indent=2)
 
-    step = 0
-    for epoch in range(cfg.num_generate_epochs):
-        copies = cfg.num_samples_per_batch
-        if num_samples is not None:
-            copies = min(copies, num_samples - epoch * cfg.num_samples_per_batch)
-        for batch_idx, batch in enumerate(dataloader):
+    # The file CLI owns one structure counter across models. Standalone Hydra
+    # runs can have variable batch sizes, so count all sampling batches there.
+    if structure_progress is not None:
+        label = "Accepted" if acceptance is not None else "Generating"
+        structure_progress.set_description(f"{label} ({cfg.estimator.model})")
+        progress_context = nullcontext(structure_progress)
+    else:
+        progress_context = tqdm(
+            total=len(dataloader) * cfg.num_generate_epochs,
+            desc="Generating",
+            unit="batch",
+            disable=not fabric.is_global_zero,
+        )
+
+    with progress_context as progress:
+        step = 0
+        for batch_idx, batch, copies in batches:
             sample_batch_start_time = time.perf_counter()
-            if not cfg.get("zero_out_input_batch", False) and any(a.get("sequence_only") is True for a in batch.annotations):
+            if not cfg.get("zero_out_input_batch", False) and any(
+                a.get("sequence_only") is True for a in batch.annotations
+            ):
                 raise ValueError("Sequence-only input requires zero_out_input_batch=true")
             batch = fabric.to_device(batch)
 
@@ -183,6 +230,8 @@ def generate(cfg) -> pd.DataFrame:
             fabric.log("seconds_per_batch", sample_batch_elapsed_time, step=step)
             fabric.log("seconds_per_sample", sample_batch_elapsed_time / sample.shape[0], step=step)
 
+            if acceptance is not None:
+                start = len(writer.rows)
             fabric.call(
                 "on_after_sample_batch",
                 fabric=fabric,
@@ -194,6 +243,21 @@ def generate(cfg) -> pd.DataFrame:
             )
             fabric.log("sampler/global_step", step, step=step)
             step = step + 1
+            if acceptance is not None:
+                rows = writer.rows[start:]
+                if len(rows) != copies:
+                    raise RuntimeError(f"Expected {copies} saved structures, got {len(rows)}")
+                passed = acceptance.record_batch(cfg.estimator.model, batch.annotations[0]["id"], rows)
+                if show_details:
+                    progress.set_postfix(attempted=acceptance.total, rejected=acceptance.rejected, refresh=False)
+                if not passed:
+                    progress.refresh()  # Update elapsed time even when the accepted count is unchanged.
+                progress.update(passed)
+            elif fabric.is_global_zero:
+                progress.update(sample.shape[0] if structure_progress is not None else 1)
+
+    if structure_progress is not None and show_details:
+        structure_progress.clear()  # Leave room for logging between models.
     fabric.call("on_sample_end", fabric=fabric, pl_module=estimator)
 
     # NOTE each metrics dataframe must have exactly one row per step so that they can be horizontally concatenated
